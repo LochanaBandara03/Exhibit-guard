@@ -42,11 +42,11 @@ Exact versions are pinned in `uv.lock`.
 
 | Library | Version | Used for |
 |---|---|---|
-| opencv-python | 5.1.0.95 | Image processing, ArUco markers, display |
+| opencv-python | 5.0.0.93 | Image processing, ArUco markers, display |
 | numpy | 2.4.6 | Array maths |
 | pyyaml | 6.0.4 | Configuration file |
-| pyrealsense2 (optional) | see `uv.lock` | RealSense camera access |
-| pytest (development) | see `uv.lock` | Unit tests |
+| pyrealsense2 (optional) | 2.59.2.11152 | RealSense camera access |
+| pytest (development) | 9.2.0 | Unit tests |
 
 ## Layout
 
