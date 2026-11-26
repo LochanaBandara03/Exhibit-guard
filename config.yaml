@@ -1,0 +1,37 @@
+# Exhibit Guard configuration. Units: metres, degrees are not used (yaw is radians).
+# Values marked placeholder or starting must be replaced from measurement (T-HW2, T-HW3).
+
+intrinsics:
+  # Placeholder pinhole model for 640x480 (fx about 600 to 620). Replace with the real camera's values.
+  source: placeholder
+  fx: 610.0
+  fy: 610.0
+  cx: 320.0
+  cy: 240.0
+  width: 640
+  height: 480
+
+world:
+  # Identity until the marker pose is captured. Camera-to-world transform, 4x4 row-major.
+  source: placeholder
+  T_world_cam:
+    - [1.0, 0.0, 0.0, 0.0]
+    - [0.0, 1.0, 0.0, 0.0]
+    - [0.0, 0.0, 1.0, 0.0]
+    - [0.0, 0.0, 0.0, 1.0]
+
+box:
+  # Plan.md Section 4: a box about 40 x 40 x 40 cm, starting 1 to 2 cm above the plinth.
+  # Centre height 0.21 m = 0.01 m plinth margin + 0.20 m half-size.
+  centre: [0.0, 0.0, 0.21]
+  size: [0.40, 0.40, 0.40]
+  yaw: 0.0
+
+detection:
+  # Starting values from plan.md Section 4. Each is a placeholder until measured (T-HW3).
+  background_k: 3.0          # 3 x depth standard deviation
+  depth_floor_m: 0.003       # floor of a few millimetres on the background threshold
+  min_blob_area_cm2: 10.0    # smaller than a hand (about 80 cm2), above measured noise
+  dwell_ms: 200.0            # about 6 frames at 30 fps
+  cooldown_s: 2.0            # stops one reach creating several log entries
+  box_margin_m: 0.015        # midpoint of the 1 to 2 cm plinth margin
