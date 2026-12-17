@@ -61,10 +61,10 @@ Done when: every sub-item below is ticked. The core claim (T2.4) must pass on sy
 Done when: every sub-item below is ticked. Evaluation runs on the S2 scenarios and produces the comparison table used in the report.
 
 - [ ] **Task 4 complete**
-  - [ ] **T3.1 `tools/evaluate.py` (C)**: replays a recording through the guard, compares alarms with the ground truth, and prints intrusions caught, false alarms, and latency, plus a per-run pass or fail. Done when: it runs on all S2 scenarios and the result is deterministic.
-  - [ ] **T3.2 Naive 2-D baseline (C)**: project the box to an image polygon and run MOG2 colour background subtraction inside it; same alarm logic and the same evaluate output. Done when: on the synthetic "walk behind" scenario the baseline false-alarms and the depth version does not.
-  - [ ] **T3.3 Comparison table generator (C)**: a script that turns the evaluate output of both systems into a Markdown table for the report. Done when: it runs on the S2 scenarios.
-  - [ ] **T3.4 Parameter sweep (B)**: sweep threshold, dwell, minimum area and noise level on the synthetic scenarios and plot catch rate and false alarms. Done when: plots exist. **Use only to understand sensitivity**; final values come from real data (T-HW3).
+  - [x] **T3.1 `tools/evaluate.py` (C)**: replays a recording through the guard, compares alarms with the ground truth, and prints intrusions caught, false alarms, and latency, plus a per-run pass or fail. Done when: it runs on all S2 scenarios and the result is deterministic.
+  - [x] **T3.2 Naive 2-D baseline (C)**: project the box to an image polygon and run MOG2 colour background subtraction inside it; same alarm logic and the same evaluate output. Done when: on the synthetic "walk behind" scenario the baseline false-alarms and the depth version does not.
+  - [x] **T3.3 Comparison table generator (C)**: a script that turns the evaluate output of both systems into a Markdown table for the report. Done when: it runs on the S2 scenarios.
+  - [x] **T3.4 Parameter sweep (B)**: sweep threshold, dwell, minimum area and noise level on the synthetic scenarios and plot catch rate and false alarms. Done when: plots exist. **Use only to understand sensitivity**; final values come from real data (T-HW3).
   - [x] **T4.1 `logger.py`**: `events.csv` (id, start, end, duration, area, nearest point) and saved colour image with the box overlay plus the depth image per event. Done when: a test runs the pipeline and checks the CSV columns and that the files exist.
   - [x] **T4.2 Guard mode (`app.py`)**: a live loop over any `DepthSource`, showing colour, depth, the wireframe box and alarm status; a `--source` option (`realsense`, a recording folder, or `synthetic`). Done when: it runs on a synthetic scenario and on a playback folder.
   - [x] **T4.3 Setup mode**: keys and trackbars to move, resize and rotate the box, with the wireframe updating live; keys to capture the marker pose, learn the background, and save to `config.yaml`. Done when: a box changed in setup mode is saved and reloaded identically, with no code edits.
@@ -85,7 +85,7 @@ Done when: every sub-item below is ticked, and the report skeleton and README ma
   - [ ] **T5.3 Test-results template**: the ten-run table from plan.md Section 9 and a blank failure-analysis page (what the system saw, what it concluded, which stage went wrong). Owner: C.
   - [ ] **T5.4 Rejected-approaches notes**: write down as we go which alternatives we dropped and why (for example, 2-D only, learned person detector, mesh instead of voxel box). The rubric asks for this. Owner: all.
   - [ ] **T5.5 Each member's contribution notes**, updated weekly, for the viva. Owner: each.
-  - [ ] **T5.6 README**: usage for every mode, how to make and run synthetic scenarios, how to record, how to run evaluate. Owner: C.
+  - [x] **T5.6 README**: usage for every mode, how to make and run synthetic scenarios, how to record, how to run evaluate. Owner: C.
   - [ ] **T5.7 Update CLAUDE.md** status section as modules land. Owner: whoever finishes the module.
 
 ## Needs the hardware (not in scope now)

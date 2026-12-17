@@ -4,7 +4,7 @@ A depth-camera museum alarm. It raises an alarm when something enters a protecte
 
 CO4204 Computer Vision and Image Processing · Mini Project A3. Design details are in [plan.md](plan.md).
 
-**Status:** Core pipeline, RealSense D435 capture, Setup mode, Guard mode, and Event Logger are implemented and tested (`82` unit tests passing). Remaining: 2-D baseline (`baseline2d.py`), batch evaluator (`tools/evaluate.py`), and report/CI.
+**Status:** Core pipeline, RealSense D435 capture, Setup/Guard/Headless modes, Event Logger, 2-D MOG2 Baseline, Evaluator, and Parameter Sweep are implemented and tested (`86` unit tests passing). Remaining: CI/ruff/report templates (Task 5) and hardware calibration/testing (T-HW1..T-HW6).
 
 ---
 
@@ -104,6 +104,18 @@ uv run exhibit-guard --mode guard --source recordings/lab1 --realtime
 
 # Regenerate all synthetic scenarios in recordings/synthetic/
 uv run python tools/make_synthetic.py
+```
+
+### Evaluate & Compare Against 2-D Baseline
+```bash
+# Score 3-D Depth Guard on all synthetic scenarios
+uv run python tools/evaluate.py --all
+
+# Side-by-side Markdown comparison table: 3-D Depth vs naive 2-D MOG2 baseline
+uv run python tools/evaluate.py --all --compare
+
+# Generate parameter sensitivity SVG plots in report/
+uv run python tools/sweep.py --out-dir report
 ```
 
 ---
