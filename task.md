@@ -44,17 +44,17 @@ Done when: every sub-item below is ticked. Synthetic data is produced by this ta
 
 Done when: every sub-item below is ticked. The core claim (T2.4) must pass on synthetic data before any parameter is fixed from real data.
 
-- [ ] **Task 3 complete**
-  - [ ] **T2.1 Depth clean-up**: treat 0 as unknown (NaN), optional small median filter. Done when: tests show holes never produce foreground.
-  - [ ] **T2.2 Background model**: per-pixel median and standard deviation over N empty frames; "learn" and "is ready" states; unknown pixels stay unknown. Done when: tests show a learned static scene gives no foreground.
-  - [ ] **T2.3 Foreground mask**: a pixel is foreground if its 3-D point is inside the box **and** is nearer than the background by more than `k · sigma` (with a floor of a few millimetres). Done when: tests show an object inside the box is found and the same object placed just outside is ignored.
-  - [ ] **T2.4 Behind-the-exhibit case**: tests for a person behind the box, beside the box, and in front but outside the box. Done when: all three give zero foreground inside the box. *This is the core claim of the project.*
-  - [ ] **T2.5 Blobs**: morphological opening, connected components, and blob area converted to cm² using depth. Done when: a 10 cm² object gives the same area at 0.8 m and 1.5 m within 15%.
-  - [ ] **T2.6 Tracker**: nearest-centroid tracking with IDs and track age. Done when: two blobs crossing keep their IDs in a test.
-  - [ ] **T2.7 Alarm state machine**: `IDLE → SUSPECT → ALARM → COOLDOWN` with a dwell time and a cooldown, driven by frame timestamps rather than wall-clock time (so playback is deterministic). Done when: scripted sequences give exactly one alarm for one intrusion, none for a one-frame flicker, and a second alarm after the cooldown.
-  - [ ] **T2.8 View-blocked warning**: if more than a set fraction of the box's projected area has unknown depth or is much nearer than the background, flag "view blocked". Done when: a test with a wall placed in front of the box triggers the flag.
-  - [ ] **T2.9 Pipeline class**: `Guard.process(frame) -> GuardResult` that chains T2.1 to T2.8 and holds no UI code. Done when: a single function call per frame runs on a synthetic recording.
-  - [ ] **T2.10 Performance**: profile the pipeline on 640x480. Done when: it sustains 30 fps on the laptop, or the slow stage is identified and reduced.
+- [x] **Task 3 complete**
+  - [x] **T2.1 Depth clean-up**: treat 0 as unknown (NaN), optional small median filter. Done when: tests show holes never produce foreground.
+  - [x] **T2.2 Background model**: per-pixel median and standard deviation over N empty frames; "learn" and "is ready" states; unknown pixels stay unknown. Done when: tests show a learned static scene gives no foreground.
+  - [x] **T2.3 Foreground mask**: a pixel is foreground if its 3-D point is inside the box **and** is nearer than the background by more than `k · sigma` (with a floor of a few millimetres). Done when: tests show an object inside the box is found and the same object placed just outside is ignored.
+  - [x] **T2.4 Behind-the-exhibit case**: tests for a person behind the box, beside the box, and in front but outside the box. Done when: all three give zero foreground inside the box. *This is the core claim of the project.*
+  - [x] **T2.5 Blobs**: morphological opening, connected components, and blob area converted to cm² using depth. Done when: a 10 cm² object gives the same area at 0.8 m and 1.5 m within 15%.
+  - [x] **T2.6 Tracker**: nearest-centroid tracking with IDs and track age. Done when: two blobs crossing keep their IDs in a test.
+  - [x] **T2.7 Alarm state machine**: `IDLE → SUSPECT → ALARM → COOLDOWN` with a dwell time and a cooldown, driven by frame timestamps rather than wall-clock time (so playback is deterministic). Done when: scripted sequences give exactly one alarm for one intrusion, none for a one-frame flicker, and a second alarm after the cooldown.
+  - [x] **T2.8 View-blocked warning**: if more than a set fraction of the box's projected area has unknown depth or is much nearer than the background, flag "view blocked". Done when: a test with a wall placed in front of the box triggers the flag.
+  - [x] **T2.9 Pipeline class**: `Guard.process(frame) -> GuardResult` that chains T2.1 to T2.8 and holds no UI code. Done when: a single function call per frame runs on a synthetic recording.
+  - [x] **T2.10 Performance**: profile the pipeline on 640x480. Done when: it sustains 30 fps on the laptop, or the slow stage is identified and reduced.
 
 ## Task 4. Evaluation, baseline and application (Owner: C, with B for T3.4)
 

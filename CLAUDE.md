@@ -4,7 +4,7 @@ Exhibit Guard: a depth-camera alarm for a protected 3-D box (CO4204 mini project
 
 ## Status
 
-Task 1 (geometry, config and calibration) is done in synthetic tests. `config.py` and `config.yaml` load, validate and save, and the app warns while intrinsics or the world transform are placeholders. `geometry.py` has deprojection, the box test, box projection and the wireframe. `calibration.py` has marker pose (ArUco and `solvePnP`) and chessboard calibration, with `tools/calibrate_chessboard.py` writing the intrinsics to the config. Unit tests use synthetic renders only. The camera, `sources.py`, `detection.py`, `alarm.py`, `logger.py`, `baseline2d.py`, and the setup and guard modes in `app.py` are still stubs. Ruff (T0.3) is not set up yet.
+Tasks 1, 2 and 3 are done in synthetic tests. `config.py` and `config.yaml` load, validate and save, and the app warns while intrinsics or the world transform are placeholders. `geometry.py` has deprojection, the box test, box projection and the wireframe. `calibration.py` has marker pose (ArUco and `solvePnP`) and chessboard calibration, with `tools/calibrate_chessboard.py` writing the intrinsics to the config. `sources.py` implements `DepthSource`, `RecordingWriter`, `PlaybackSource`, and `RealSenseSource` (`pyrealsense2` installed). `detection.py` and `alarm.py` implement depth clean-up, `BackgroundModel`, foreground masking, metric-area blobs, `CentroidTracker`, view-blocked warning, `AlarmMachine`, and `Guard.process()`. `logger.py`, `baseline2d.py`, `tools/evaluate.py`, and the setup/guard modes in `app.py` are next. Ruff (T0.3) is not set up yet.
 
 ## Commands
 
