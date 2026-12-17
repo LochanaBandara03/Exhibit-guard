@@ -1,18 +1,318 @@
 """Entry point: setup mode and guard mode."""
 
+import argparse
+from dataclasses import replace
+from pathlib import Path
+import sys
+
 import cv2
 import numpy as np
 
-from exhibit_guard import __version__, config
+from exhibit_guard import __version__, calibration, config, geometry, synthetic
+from exhibit_guard.alarm import AlarmState
+from exhibit_guard.detection import BackgroundModel, Guard, GuardResult, clean_depth
+from exhibit_guard.logger import DEFAULT_EVENTS_DIR, EventLogger
+from exhibit_guard.sources import CameraError, EndOfSource, PlaybackSource, RealSenseSource
+
+WINDOW_NAME = "Exhibit Guard"
 
 
-def main() -> None:
-    print(f"Exhibit Guard {__version__}")
-    print(f"OpenCV {cv2.__version__}, NumPy {np.__version__}")
-    for warning in config.placeholder_warnings(config.load(config.DEFAULT_PATH)):
+def _beep() -> None:
+    try:
+        import winsound
+
+        winsound.Beep(1000, 150)
+    except Exception:
+        pass
+
+
+def _colorize_depth(depth_m: np.ndarray, max_m: float = 3.0) -> np.ndarray:
+    valid = np.isfinite(depth_m) & (depth_m > 0)
+    norm = np.zeros(depth_m.shape, dtype=np.uint8)
+    norm[valid] = np.clip((depth_m[valid] / max_m) * 255.0, 0, 255).astype(np.uint8)
+    colored = cv2.applyColorMap(255 - norm, cv2.COLORMAP_TURBO)
+    colored[~valid] = 0
+    return colored
+
+
+def _build_source(args: argparse.Namespace):
+    if args.source == "realsense":
+        return RealSenseSource()
+    if args.source == "synthetic":
+        return synthetic.SyntheticSource(synthetic.SCENARIOS[args.scenario], seed=0)
+    return PlaybackSource(Path(args.source), realtime=args.realtime)
+
+
+def _sync_intrinsics(cfg: config.Config, source) -> config.Config:
+    if source.intrinsics.source != "placeholder":
+        return replace(cfg, intrinsics=source.intrinsics)
+    return cfg
+
+
+def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Config, res: GuardResult) -> np.ndarray:
+    vis = frame_color.copy()
+    box = geometry.Box(centre=cfg.box.centre, size=cfg.box.size, yaw=cfg.box.yaw)
+    box_color = (0, 255, 0)
+    if res.state == AlarmState.SUSPECT:
+        box_color = (0, 255, 255)
+    elif res.state == AlarmState.ALARM:
+        box_color = (0, 0, 255)
+    geometry.draw_box_wireframe(vis, box, cfg.world.matrix(), cfg.intrinsics.matrix(), color=box_color, thickness=2)
+
+    for track in res.tracks:
+        x, y, w, h = track.blob.bbox_px
+        cv2.rectangle(vis, (x, y), (x + w, y + h), (0, 165, 255), 2)
+        cv2.putText(
+            vis,
+            f"#{track.track_id} {track.blob.area_cm2:.0f}cm2",
+            (x, max(18, y - 6)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (0, 165, 255),
+            1,
+        )
+
+    if not res.bg_ready:
+        status = f"LEARNING BG {int(res.bg_progress * 100)}%"
+        status_color = (255, 200, 0)
+    elif res.state == AlarmState.ALARM:
+        status = "ALARM!"
+        status_color = (0, 0, 255)
+        cv2.rectangle(vis, (0, 0), (vis.shape[1] - 1, 45), (0, 0, 200), -1)
+    else:
+        status = f"STATE: {res.state.value}"
+        status_color = box_color
+
+    cv2.putText(vis, status, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255) if res.state == AlarmState.ALARM else status_color, 2)
+    if res.view_blocked:
+        cv2.putText(vis, "VIEW BLOCKED", (12, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 140, 255), 2)
+    cv2.putText(vis, "B: re-learn BG | Q: quit", (12, vis.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (220, 220, 220), 1)
+    return np.hstack([vis, _colorize_depth(depth_m)])
+
+
+def run_guard(
+    source,
+    cfg: config.Config,
+    bg_path: Path,
+    events_dir: Path,
+    learn_frames: int = 30,
+    display: bool = True,
+    beep: bool = True,
+    max_frames: int | None = None,
+) -> int:
+    """Run Guard mode over any DepthSource; returns number of alarms triggered."""
+    cfg = _sync_intrinsics(cfg, source)
+    bg_model = BackgroundModel.load(bg_path) if bg_path.exists() else None
+    guard = Guard(cfg, bg_model=bg_model, learn_frames=learn_frames)
+    logger = EventLogger(events_dir=events_dir)
+    alarms = 0
+    frames = 0
+    last_ts = None
+
+    try:
+        while max_frames is None or frames < max_frames:
+            try:
+                frame = source.read()
+            except EndOfSource:
+                break
+            frames += 1
+            last_ts = frame.timestamp
+            res = guard.process(frame)
+            logger.handle(frame, res, cfg)
+            if res.triggered:
+                alarms += 1
+                if beep:
+                    _beep()
+            if display:
+                panel = _draw_guard_hud(frame.color, frame.depth_m, cfg, res)
+                cv2.imshow(WINDOW_NAME, panel)
+                key = cv2.waitKey(1) & 0xFF
+                if key in (ord("q"), 27):
+                    break
+                if key == ord("b"):
+                    guard.reset_background()
+    finally:
+        logger.close(last_ts)
+        if display:
+            cv2.destroyAllWindows()
+    return alarms
+
+
+def run_setup(
+    source,
+    cfg: config.Config,
+    cfg_path: Path,
+    bg_path: Path,
+    marker_size_m: float = 0.10,
+    marker_id: int | None = None,
+    learn_frames: int = 30,
+) -> config.Config:
+    """Interactive Setup mode: capture marker pose, adjust box, learn background, save config."""
+    cfg = _sync_intrinsics(cfg, source)
+    bg_model = BackgroundModel(target_frames=learn_frames)
+    learning_bg = False
+    status_msg = "C: marker | B: learn BG | S: save | Q: quit"
+
+    try:
+        while True:
+            try:
+                frame = source.read()
+            except EndOfSource:
+                break
+
+            if learning_bg and not bg_model.is_ready:
+                bg_model.add_frame(clean_depth(frame.depth_m))
+                if bg_model.is_ready:
+                    learning_bg = False
+                    status_msg = "Background learned. Press S to save."
+
+            vis = frame.color.copy()
+            box = geometry.Box(centre=cfg.box.centre, size=cfg.box.size, yaw=cfg.box.yaw)
+            geometry.draw_box_wireframe(vis, box, cfg.world.matrix(), cfg.intrinsics.matrix(), color=(0, 255, 0), thickness=2)
+            cv2.putText(vis, status_msg, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+            cv2.putText(
+                vis,
+                f"centre={tuple(round(v, 2) for v in cfg.box.centre)} size={tuple(round(v, 2) for v in cfg.box.size)} yaw={np.degrees(cfg.box.yaw):.0f}deg",
+                (12, vis.shape[0] - 32),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.5,
+                (255, 255, 255),
+                1,
+            )
+            cv2.putText(
+                vis,
+                "Move: I/K(Y) J/L(X) U/O(Z) | Yaw: R/F | Size: 1-6",
+                (12, vis.shape[0] - 12),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.48,
+                (220, 220, 220),
+                1,
+            )
+            cv2.imshow(WINDOW_NAME, np.hstack([vis, _colorize_depth(frame.depth_m)]))
+            key = cv2.waitKey(1) & 0xFF
+            if key in (ord("q"), 27):
+                break
+
+            cx, cy, cz = cfg.box.centre
+            sx, sy, sz = cfg.box.size
+            yaw = cfg.box.yaw
+            step = 0.02
+
+            if key == ord("c"):
+                T = calibration.marker_pose(frame.color, cfg.intrinsics.matrix(), marker_size_m, marker_id=marker_id)
+                if T is None:
+                    status_msg = "Marker not found; check lighting and marker size"
+                else:
+                    T_tuple = tuple(tuple(float(v) for v in row) for row in T)
+                    cfg = replace(cfg, world=config.World(T_world_cam=T_tuple, source="marker"))
+                    status_msg = "Marker pose captured! Adjust box, B for BG, S to save."
+            elif key == ord("b"):
+                bg_model.reset()
+                learning_bg = True
+                status_msg = "Learning background..."
+            elif key == ord("s"):
+                config.save(cfg, cfg_path)
+                if bg_model.is_ready:
+                    bg_path.parent.mkdir(parents=True, exist_ok=True)
+                    bg_model.save(bg_path)
+                    status_msg = f"Saved {cfg_path.name} and {bg_path.name}"
+                else:
+                    status_msg = f"Saved {cfg_path.name} (BG not learned yet)"
+            elif key == ord("i"):
+                cfg = replace(cfg, box=config.Box((cx, cy + step, cz), (sx, sy, sz), yaw))
+            elif key == ord("k"):
+                cfg = replace(cfg, box=config.Box((cx, cy - step, cz), (sx, sy, sz), yaw))
+            elif key == ord("j"):
+                cfg = replace(cfg, box=config.Box((cx - step, cy, cz), (sx, sy, sz), yaw))
+            elif key == ord("l"):
+                cfg = replace(cfg, box=config.Box((cx + step, cy, cz), (sx, sy, sz), yaw))
+            elif key == ord("u"):
+                cfg = replace(cfg, box=config.Box((cx, cy, cz + step), (sx, sy, sz), yaw))
+            elif key == ord("o"):
+                cfg = replace(cfg, box=config.Box((cx, cy, max(0.05, cz - step)), (sx, sy, sz), yaw))
+            elif key == ord("r"):
+                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy, sz), yaw + np.radians(5.0)))
+            elif key == ord("f"):
+                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy, sz), yaw - np.radians(5.0)))
+            elif key == ord("1"):
+                cfg = replace(cfg, box=config.Box((cx, cy, cz), (max(0.05, sx - step), sy, sz), yaw))
+            elif key == ord("2"):
+                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx + step, sy, sz), yaw))
+            elif key == ord("3"):
+                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, max(0.05, sy - step), sz), yaw))
+            elif key == ord("4"):
+                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy + step, sz), yaw))
+            elif key == ord("5"):
+                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy, max(0.05, sz - step)), yaw))
+            elif key == ord("6"):
+                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy, sz + step), yaw))
+    finally:
+        cv2.destroyAllWindows()
+    return cfg
+
+
+def main(argv: list[str] | None = None) -> int:
+    if argv is None and len(sys.argv) <= 1:
+        argv = ["--mode", "guard", "--source", "synthetic", "--scenario", "empty", "--no-display", "--max-frames", "5"]
+
+    parser = argparse.ArgumentParser(description="Exhibit Guard: 3-D depth-camera exhibit alarm")
+    parser.add_argument("--mode", choices=["guard", "setup"], default="guard")
+    parser.add_argument("--source", default="synthetic", help="'realsense', 'synthetic', or a recording folder")
+    parser.add_argument("--scenario", choices=sorted(synthetic.SCENARIOS), default="empty")
+    parser.add_argument("--config", type=Path, default=config.DEFAULT_PATH)
+    parser.add_argument("--background", type=Path, default=None, help="path to background.npz (defaults next to config)")
+    parser.add_argument("--events-dir", type=Path, default=DEFAULT_EVENTS_DIR)
+    parser.add_argument("--marker-size", type=float, default=0.10, help="ArUco marker side length in metres")
+    parser.add_argument("--marker-id", type=int, default=None)
+    parser.add_argument("--learn-frames", type=int, default=30)
+    parser.add_argument("--max-frames", type=int, default=None)
+    parser.add_argument("--no-display", action="store_true", help="run headlessly without OpenCV windows")
+    parser.add_argument("--no-beep", action="store_true", help="disable audible alarm beep")
+    parser.add_argument("--realtime", action="store_true", help="play back recordings in real time")
+    args = parser.parse_args(argv)
+
+    print(f"Exhibit Guard {__version__} | OpenCV {cv2.__version__}, NumPy {np.__version__}")
+    cfg = config.load(args.config)
+    for warning in config.placeholder_warnings(cfg):
         print(f"WARNING: {warning}")
-    print("Nothing is implemented yet. See plan.md.")
+
+    bg_path = args.background if args.background is not None else args.config.with_name("background.npz")
+    try:
+        source = _build_source(args)
+    except CameraError as err:
+        print(f"ERROR: {err}", file=sys.stderr)
+        return 1
+
+    try:
+        if args.mode == "setup":
+            if args.no_display:
+                print("ERROR: setup mode requires a display window", file=sys.stderr)
+                return 1
+            run_setup(
+                source,
+                cfg,
+                args.config,
+                bg_path,
+                marker_size_m=args.marker_size,
+                marker_id=args.marker_id,
+                learn_frames=args.learn_frames,
+            )
+        else:
+            alarms = run_guard(
+                source,
+                cfg,
+                bg_path,
+                args.events_dir,
+                learn_frames=args.learn_frames,
+                display=not args.no_display,
+                beep=not args.no_beep,
+                max_frames=args.max_frames,
+            )
+            print(f"Guard finished: {alarms} alarm(s) triggered.")
+    finally:
+        source.close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -1,8 +1,58 @@
-from exhibit_guard import app
+from pathlib import Path
+
+import numpy as np
+
+from exhibit_guard import app, config
+from exhibit_guard.detection import BackgroundModel
+from exhibit_guard.sources import Frame, RecordingWriter
 
 
 def test_main_warns_while_intrinsics_are_placeholder(capsys):
-    app.main()
+    rc = app.main()
+    assert rc == 0
     out = capsys.readouterr().out
     assert "WARNING" in out
     assert "intrinsics are a placeholder" in out
+
+
+def test_headless_guard_mode_on_playback_folder_with_saved_background(tmp_path):
+    rec = tmp_path / "rec"
+    intr = config.Intrinsics(fx=610.0, fy=610.0, cx=320.0, cy=240.0, width=64, height=48, source="factory")
+    writer = RecordingWriter(rec, intr, fps=10.0, origin="test", T_world_cam=np.eye(4))
+    for i in range(4):
+        writer.write(
+            Frame(
+                color=np.zeros((48, 64, 3), dtype=np.uint8),
+                depth_m=np.full((48, 64), 2.0, dtype=np.float64),
+                timestamp=i * 0.1,
+            )
+        )
+    writer.close()
+
+    bg = BackgroundModel(target_frames=2)
+    bg.add_frame(np.full((48, 64), 2.0, dtype=np.float64))
+    bg.add_frame(np.full((48, 64), 2.0, dtype=np.float64))
+    bg_path = tmp_path / "background.npz"
+    bg.save(bg_path)
+
+    cfg_path = tmp_path / "config.yaml"
+    config.save(config.load(config.DEFAULT_PATH), cfg_path)
+    events_dir = tmp_path / "events"
+
+    rc = app.main(
+        [
+            "--mode",
+            "guard",
+            "--source",
+            str(rec),
+            "--config",
+            str(cfg_path),
+            "--background",
+            str(bg_path),
+            "--events-dir",
+            str(events_dir),
+            "--no-display",
+            "--no-beep",
+        ]
+    )
+    assert rc == 0
