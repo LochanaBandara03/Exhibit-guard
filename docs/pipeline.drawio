@@ -1,0 +1,71 @@
+<mxfile host="app.diagrams.net" modified="2026-12-17T11:35:00.000Z" agent="ExhibitGuard" version="24.0.0">
+  <diagram id="exhibit-guard-pipeline" name="Pipeline">
+    <mxGraphModel dx="1200" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1200" pageHeight="540" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="setup_lane" value="SETUP &amp; CALIBRATION MODE (--mode setup)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8fafc;strokeColor=#cbd5e1;dashed=1;verticalAlign=top;align=left;spacingLeft=12;spacingTop=8;fontStyle=1;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="24" y="72" width="1152" height="148" as="geometry"/>
+        </mxCell>
+        <mxCell id="s1" value="Camera &amp; Marker&#10;D435 factory intrinsics&#10;ArUco DICT_4X4_50 (c)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e0f2fe;strokeColor=#0284c7;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="44" y="112" width="180" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="s2" value="World Pose (solvePnP)&#10;Recover T_world_cam&#10;Remove marker after" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e0f2fe;strokeColor=#0284c7;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="268" y="112" width="180" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="s3" value="3-D Protected Box&#10;Live wireframe overlay&#10;Move / resize / yaw keys" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e0f2fe;strokeColor=#0284c7;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="492" y="112" width="190" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="s4" value="Learn Empty Scene (b)&#10;N frames of static plinth&#10;Per-pixel median &amp; std" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e0f2fe;strokeColor=#0284c7;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="726" y="112" width="190" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="s5" value="Saved Artifacts (s)&#10;config.yaml (K, T, Box)&#10;background.npz" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fef3c7;strokeColor=#d97706;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="960" y="112" width="196" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="guard_lane" value="GUARD RUNTIME PIPELINE (--mode guard)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f8fafc;strokeColor=#cbd5e1;verticalAlign=top;align=left;spacingLeft=12;spacingTop=8;fontStyle=1;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="24" y="244" width="1152" height="272" as="geometry"/>
+        </mxCell>
+        <mxCell id="g1" value="DepthSource&#10;RealSense D435 (aligned)&#10;Playback / Synthetic" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dcfce7;strokeColor=#16a34a;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="44" y="286" width="180" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="g2" value="Depth Clean-up&#10;0 -&gt; NaN (holes ignored)&#10;3x3 hole-safe median" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f1f5f9;strokeColor=#475569;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="268" y="286" width="180" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="g3" value="2-D Nearer Filter&#10;depth &lt; bg_med - max(k*std, floor)&#10;Skips static pixels" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f1f5f9;strokeColor=#475569;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="492" y="286" width="200" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="g4" value="Selective 3-D Box Test&#10;Deproject nearer pixels (K)&#10;Transform (T) -&gt; inside Box?" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ede9fe;strokeColor=#7c3aed;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="736" y="286" width="200" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="g5" value="Blobs &amp; Tracker&#10;Morph open + CC&#10;Metric area (cm2) + IDs" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ede9fe;strokeColor=#7c3aed;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="980" y="286" width="176" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="g6" value="Alarm State Machine&#10;IDLE -&gt; SUSPECT -&gt;&#10;ALARM -&gt; COOLDOWN" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fee2e2;strokeColor=#dc2626;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="980" y="408" width="176" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="g7" value="EventLogger&#10;events/events.csv&#10;&lt;id&gt;_color.jpg &amp; _depth.png" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fef3c7;strokeColor=#d97706;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="736" y="408" width="200" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="g8" value="Live HUD &amp; Beep&#10;Wireframe + ALARM banner&#10;winsound / --no-display" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f1f5f9;strokeColor=#475569;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="492" y="408" width="200" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="g9" value="View-Blocked Check&#10;Projected box ROI&#10;Warns if occluded/holes" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffedd5;strokeColor=#ea580c;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="268" y="408" width="180" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="e1" edge="1" source="s1" target="s2" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e2" edge="1" source="s2" target="s3" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e3" edge="1" source="s3" target="s4" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e4" edge="1" source="s4" target="s5" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e5" edge="1" source="g1" target="g2" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e6" edge="1" source="g2" target="g3" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e7" edge="1" source="g3" target="g4" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e8" edge="1" source="g4" target="g5" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e9" edge="1" source="g5" target="g6" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e10" edge="1" source="g6" target="g7" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e11" edge="1" source="g7" target="g8" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e12" edge="1" source="g2" target="g9" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e13" edge="1" source="g9" target="g8" parent="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
