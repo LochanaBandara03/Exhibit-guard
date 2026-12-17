@@ -1,0 +1,7 @@
+scenario: empty
+description: Empty scene, no person, no arm.
+synthetic: true
+fps: 30
+duration_s: 10.0
+intrusion_count: 0
+intrusions: []

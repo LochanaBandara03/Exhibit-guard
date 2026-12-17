@@ -1,0 +1,10 @@
+scenario: two_people
+description: One person walks behind while another stands beside and pokes in. One
+  intrusion.
+synthetic: true
+fps: 30
+duration_s: 14.0
+intrusion_count: 1
+intrusions:
+- start_s: 8.967
+  end_s: 9.867

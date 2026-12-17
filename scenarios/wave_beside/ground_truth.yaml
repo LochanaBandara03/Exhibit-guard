@@ -1,0 +1,8 @@
+scenario: wave_beside
+description: A person stands beside the exhibit and waves an arm outside the box.
+  Must not alarm.
+synthetic: true
+fps: 30
+duration_s: 12.0
+intrusion_count: 0
+intrusions: []

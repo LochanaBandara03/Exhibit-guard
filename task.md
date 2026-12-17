@@ -31,14 +31,14 @@ Done when: every sub-item below is ticked. The geometry tests are unit tests wit
 
 Done when: every sub-item below is ticked. Synthetic data is produced by this task and used by all later tasks.
 
-- [ ] **Task 2 complete**
-  - [ ] **T1.7 `DepthSource` interface**: `read() -> Frame(color, depth_m, timestamp)`, `intrinsics`, `close()`. Done when: the interface is a `Protocol` and the other sources implement it.
-  - [ ] **T1.8 Recording format and `PlaybackSource`**: one folder per recording with `meta.yaml` (intrinsics, depth scale, fps), `color/NNNNNN.jpg`, `depth/NNNNNN.png` (16-bit, millimetres) and `timestamps.csv`. Playback supports real-time and as-fast-as-possible. Done when: a synthetic recording written by S3 plays back to identical arrays.
-  - [ ] **T1.9 `RealSenseSource` (written blind)**: depth-to-colour alignment, depth scale, factory intrinsics, and clean errors if `pyrealsense2` is missing or no device is found. Done when: it imports without the SDK installed and a test confirms the clear error. It is only truly done after T-HW1.
-  - [ ] **T1.10 `tools/record.py`**: records from any `DepthSource` to the T1.8 format, with a duration limit and a key to start and stop. Done when: recording from a synthetic source produces a playable folder.
-  - [ ] **S1 Synthetic scene generator (A)**: renders depth and colour frames for a virtual camera from primitive 3-D shapes (a plinth, an exhibit box, a "hand and arm" capsule, a "person" slab) with scripted motion, and **writes the ground truth** (intrusion start and end times). Includes a depth noise model (noise grows with distance, random holes, mixed pixels at edges). Done when: it generates the scenarios in S2.
-  - [ ] **S2 Scenario set (B)**: scripted scenarios matching the two-minute test in plan.md Section 9: empty, walk behind, wave beside, reach from the front, poke from the side, reach from above, two people. Done when: each has a recording and a ground-truth file.
-  - [ ] **S3 Synthetic recording writer (A)**: writes S1 output in the T1.8 format. Done when: `uv run python tools/make_synthetic.py` regenerates all scenarios.
+- [x] **Task 2 complete**
+  - [x] **T1.7 `DepthSource` interface**: `read() -> Frame(color, depth_m, timestamp)`, `intrinsics`, `close()`. Done when: the interface is a `Protocol` and the other sources implement it.
+  - [x] **T1.8 Recording format and `PlaybackSource`**: one folder per recording with `meta.yaml` (intrinsics, depth scale, fps), `color/NNNNNN.jpg`, `depth/NNNNNN.png` (16-bit, millimetres) and `timestamps.csv`. Playback supports real-time and as-fast-as-possible. Done when: a synthetic recording written by S3 plays back to identical arrays.
+  - [x] **T1.9 `RealSenseSource` (written blind)**: depth-to-colour alignment, depth scale, factory intrinsics, and clean errors if `pyrealsense2` is missing or no device is found. Done when: it imports without the SDK installed and a test confirms the clear error. It is only truly done after T-HW1.
+  - [x] **T1.10 `tools/record.py`**: records from any `DepthSource` to the T1.8 format, with a duration limit and a key to start and stop. Done when: recording from a synthetic source produces a playable folder.
+  - [x] **S1 Synthetic scene generator (A)**: renders depth and colour frames for a virtual camera from primitive 3-D shapes (a plinth, an exhibit box, a "hand and arm" capsule, a "person" slab) with scripted motion, and **writes the ground truth** (intrusion start and end times). Includes a depth noise model (noise grows with distance, random holes, mixed pixels at edges). Done when: it generates the scenarios in S2.
+  - [x] **S2 Scenario set (B)**: scripted scenarios matching the two-minute test in plan.md Section 9: empty, walk behind, wave beside, reach from the front, poke from the side, reach from above, two people. Done when: each has a recording and a ground-truth file.
+  - [x] **S3 Synthetic recording writer (A)**: writes S1 output in the T1.8 format. Done when: `uv run python tools/make_synthetic.py` regenerates all scenarios.
 
 ## Task 3. Detection and alarm (Owner: B)
 

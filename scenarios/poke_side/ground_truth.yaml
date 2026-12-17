@@ -1,0 +1,9 @@
+scenario: poke_side
+description: A quick poke from the side, held for about 0.7 s. One intrusion.
+synthetic: true
+fps: 30
+duration_s: 12.0
+intrusion_count: 1
+intrusions:
+- start_s: 5.167
+  end_s: 5.867

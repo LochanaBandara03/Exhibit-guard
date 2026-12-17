@@ -1,0 +1,7 @@
+scenario: walk_behind
+description: One person walks left to right behind the exhibit. Must not alarm.
+synthetic: true
+fps: 30
+duration_s: 12.0
+intrusion_count: 0
+intrusions: []

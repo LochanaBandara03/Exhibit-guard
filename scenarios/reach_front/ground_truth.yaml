@@ -1,0 +1,9 @@
+scenario: reach_front
+description: A person reaches in from the front, slowly. One intrusion.
+synthetic: true
+fps: 30
+duration_s: 12.0
+intrusion_count: 1
+intrusions:
+- start_s: 5.233
+  end_s: 7.3
