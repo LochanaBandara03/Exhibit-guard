@@ -10,9 +10,7 @@ CO4204 Computer Vision and Image Processing · Mini Project A3. Design details a
 
 ## How the Pipeline Works
 
-![Exhibit Guard Pipeline Architecture](docs/pipeline.svg)
-
-*Editable diagram source: [docs/pipeline.drawio](docs/pipeline.drawio) (open with [draw.io](https://app.diagrams.net/)).*
+![Exhibit Guard Pipeline Architecture](docs/pipeline.png)
 
 1. **Setup & Calibration (`--mode setup`)**
    - Reads aligned 640×480 colour + depth frames and automatically pulls the RealSense D435 **factory intrinsics** (`K`).
@@ -144,7 +142,7 @@ Exact versions are pinned in `uv.lock`.
 ## Layout
 
 ```
-docs/                pipeline architecture diagram (pipeline.svg, pipeline.drawio)
+docs/                pipeline architecture diagram (pipeline.png)
 src/exhibit_guard/   core package (sources, geometry, calibration, detection, alarm, logger, app)
 tools/               record.py, check_realsense.py, make_marker.py, make_synthetic.py, calibrate_chessboard.py, evaluate.py
 scenarios/           ground-truth files for synthetic scenarios
