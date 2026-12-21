@@ -62,11 +62,24 @@ class Detection:
 
 
 @dataclass(frozen=True)
+class Exhibit:
+    """Optional exhibit-frame transform (P3.1 three-frame coordinate model)."""
+
+    T_world_exhibit: tuple
+    source: str
+    marker_id: int | None = None
+
+    def matrix(self):
+        return np.array(self.T_world_exhibit, dtype=float)
+
+
+@dataclass(frozen=True)
 class Config:
     intrinsics: Intrinsics
     world: World
     box: Box
     detection: Detection
+    exhibit: Exhibit | None = None
 
 
 def _section(data, name):
@@ -130,6 +143,15 @@ def _from_dict(data):
         raise ConfigError("'intrinsics.dist' must be a list of numbers")
     serial_raw = intr.get("device_serial")
     device_serial = None if serial_raw is None else str(serial_raw)
+    exhibit_cfg = None
+    if isinstance(data, dict) and data.get("exhibit") is not None:
+        ex = _section(data, "exhibit")
+        marker_id = None if ex.get("marker_id") is None else _field(ex, "marker_id", "exhibit", int)
+        exhibit_cfg = Exhibit(
+            T_world_exhibit=_matrix4(ex, "T_world_exhibit", "exhibit"),
+            source=_field(ex, "source", "exhibit", str),
+            marker_id=marker_id,
+        )
     cfg = Config(
         intrinsics=Intrinsics(
             fx=_field(intr, "fx", "intrinsics", float),
@@ -159,6 +181,7 @@ def _from_dict(data):
             cooldown_s=_field(det, "cooldown_s", "detection", float),
             box_margin_m=_field(det, "box_margin_m", "detection", float),
         ),
+        exhibit=exhibit_cfg,
     )
     validate(cfg)
     return cfg
@@ -175,6 +198,8 @@ def validate(cfg):
     if i.dist and not np.all(np.isfinite(i.dist)):
         raise ConfigError("'intrinsics.dist' values must be finite")
     _validate_rigid_transform(np.array(cfg.world.T_world_cam, dtype=float), "world.T_world_cam")
+    if cfg.exhibit is not None:
+        _validate_rigid_transform(np.array(cfg.exhibit.T_world_exhibit, dtype=float), "exhibit.T_world_exhibit")
     if not np.all(np.isfinite([*cfg.box.centre, *cfg.box.size, cfg.box.yaw])):
         raise ConfigError("'box' values must be finite")
     if any(s < MIN_BOX_SIZE_M or s > MAX_BOX_SIZE_M for s in cfg.box.size):

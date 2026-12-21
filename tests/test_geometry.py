@@ -139,3 +139,29 @@ def test_draw_box_wireframe_marks_pixels_on_edges():
     corner = geometry.project_points(box.corners()[:1], T, K)[0]
     u, v = int(round(corner[0])), int(round(corner[1]))
     assert (image[max(v - 2, 0):v + 3, max(u - 2, 0):u + 3, 1] == 255).any()
+
+
+def test_coordinate_frames_transform_round_trip_and_movement_invariance():
+    # Rotate exhibit frame by 90 deg about Z and translate to (1.0, 2.0, 0.0).
+    R_ex = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    T_world_exhibit = geometry.make_transform(R_ex, [1.0, 2.0, 0.0])
+    T_world_cam = look_at(eye=(0.5, -1.0, 1.0), target=(1.0, 2.0, 0.2))
+    frames = geometry.CoordinateFrames(T_world_cam=T_world_cam, T_world_exhibit=T_world_exhibit)
+
+    box_exhibit = geometry.Box(centre=(0.0, 0.0, 0.2), size=(0.4, 0.4, 0.4), yaw=0.0)
+    pt_exhibit = np.array([[0.0, 0.0, 0.2]])
+    pt_world = frames.exhibit_to_world(pt_exhibit)
+    np.testing.assert_allclose(frames.world_to_exhibit(pt_world), pt_exhibit, atol=1e-12)
+
+    # Moving the camera must not change containment of the same world point in the exhibit frame.
+    pt_cam_1 = geometry.apply_transform(geometry.invert_transform(T_world_cam), pt_world)
+    assert bool(frames.contains_cam_points(box_exhibit, pt_cam_1)[0]) is True
+
+    T_world_cam_2 = look_at(eye=(-0.8, 1.5, 1.2), target=(1.0, 2.0, 0.2))
+    frames_2 = geometry.CoordinateFrames(T_world_cam=T_world_cam_2, T_world_exhibit=T_world_exhibit)
+    pt_cam_2 = geometry.apply_transform(geometry.invert_transform(T_world_cam_2), pt_world)
+    assert bool(frames_2.contains_cam_points(box_exhibit, pt_cam_2)[0]) is True
+
+    K = np.array([[610.0, 0.0, 320.0], [0.0, 610.0, 240.0], [0.0, 0.0, 1.0]])
+    px = frames.project_exhibit_box(box_exhibit, K)
+    assert px.shape == (8, 2) and np.all(np.isfinite(px))
