@@ -1,9 +1,9 @@
 """Entry point: setup mode and guard mode."""
 
 import argparse
+import sys
 from dataclasses import replace
 from pathlib import Path
-import sys
 
 import cv2
 import numpy as np

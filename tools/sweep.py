@@ -7,9 +7,9 @@ Usage:
 """
 
 import argparse
+import sys
 from dataclasses import replace
 from pathlib import Path
-import sys
 
 from exhibit_guard import config
 
@@ -58,7 +58,7 @@ def _svg_plot(title: str, x_label: str, xs: list[float], catch_rates: list[float
     lines.append(f'<polyline fill="none" stroke="#16a34a" stroke-width="2.5" points="{pts_catch}"/>')
     lines.append(f'<polyline fill="none" stroke="#dc2626" stroke-width="2.5" stroke-dasharray="5,3" points="{pts_fa}"/>')
 
-    for i, (cr, fa) in enumerate(zip(catch_rates, false_alarms)):
+    for i, (cr, fa) in enumerate(zip(catch_rates, false_alarms, strict=True)):
         lines.append(f'<circle cx="{sx(i):.1f}" cy="{sy_rate(cr):.1f}" r="4" fill="#16a34a"/>')
         lines.append(f'<circle cx="{sx(i):.1f}" cy="{sy_fa(fa):.1f}" r="4" fill="#dc2626"/>')
 

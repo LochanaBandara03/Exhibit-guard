@@ -1,10 +1,10 @@
 """Dwell timer and the alarm state machine."""
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 
 
-class AlarmState(str, Enum):
+class AlarmState(StrEnum):
     IDLE = "IDLE"
     SUSPECT = "SUSPECT"
     ALARM = "ALARM"

@@ -1,8 +1,6 @@
 import sys
 from pathlib import Path
 
-import pytest
-
 from exhibit_guard import synthetic as sy
 from exhibit_guard.sources import PlaybackSource
 
