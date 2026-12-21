@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from exhibit_guard.alarm import AlarmController, AlarmState, AudibleOutput, Visu
 from exhibit_guard.detection import BackgroundModel, Guard, GuardResult, clean_depth
 from exhibit_guard.logger import DEFAULT_EVENTS_DIR, EventLogger
 from exhibit_guard.sources import CameraError, EndOfSource, PlaybackSource, RealSenseSource
+from exhibit_guard.state import SystemState
 
 WINDOW_NAME = "Exhibit Guard"
 
@@ -65,20 +67,26 @@ def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Co
             1,
         )
 
-    if not res.bg_ready:
-        status = f"LEARNING BG {int(res.bg_progress * 100)}%"
+    if res.system_state == SystemState.FAULT or res.state == AlarmState.FAULT:
+        status = "SYSTEM: FAULT"
+        status_color = (255, 0, 255)
+    elif not res.bg_ready or res.system_state == SystemState.STARTING:
+        status = f"STARTING: LEARNING BG {int(res.bg_progress * 100)}%"
         status_color = (255, 200, 0)
-    elif res.state == AlarmState.ALARM:
+    elif res.system_state == SystemState.ALARM or res.state == AlarmState.ALARM:
         status = "ALARM!"
         status_color = (0, 0, 255)
         cv2.rectangle(vis, (0, 0), (vis.shape[1] - 1, 45), (0, 0, 200), -1)
+    elif res.system_state in (SystemState.DEGRADED, SystemState.RECOVERY_CHECK):
+        status = f"SYSTEM: {res.system_state.value}"
+        status_color = (0, 140, 255)
     else:
         status = f"STATE: {res.state.value}"
         status_color = box_color
 
     cv2.putText(vis, status, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255) if res.state == AlarmState.ALARM else status_color, 2)
     if res.view_blocked:
-        cv2.putText(vis, "VIEW BLOCKED", (12, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 140, 255), 2)
+        cv2.putText(vis, "DEGRADED: VIEW BLOCKED", (12, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 140, 255), 2)
     cv2.putText(vis, "B: re-learn BG | Q: quit", (12, vis.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (220, 220, 220), 1)
     return np.hstack([vis, _colorize_depth(depth_m)])
 
@@ -94,11 +102,14 @@ def run_guard(
     max_frames: int | None = None,
     alarm_controller: AlarmController | None = None,
     event_logger: EventLogger | None = None,
+    recovery_frames: int = 5,
+    max_camera_retries: int = 3,
+    camera_retry_delay_s: float = 0.05,
 ) -> int:
     """Run Guard mode over any DepthSource; returns number of alarms triggered."""
     cfg = _sync_intrinsics(cfg, source)
     bg_model = BackgroundModel.load(bg_path) if bg_path.exists() else None
-    guard = Guard(cfg, bg_model=bg_model, learn_frames=learn_frames)
+    guard = Guard(cfg, bg_model=bg_model, learn_frames=learn_frames, recovery_frames=recovery_frames)
     logger = event_logger if event_logger is not None else EventLogger(events_dir=events_dir)
     owns_controller = alarm_controller is None
     if alarm_controller is None:
@@ -111,6 +122,21 @@ def run_guard(
     alarms = 0
     frames = 0
     last_ts = None
+    camera_failures = 0
+    fault_alarm_active = False
+    last_system_state: SystemState | None = None
+
+    def _report_system_state(state: SystemState, reason: str | None = None) -> None:
+        nonlocal last_system_state
+        if state == last_system_state:
+            return
+        last_system_state = state
+        suffix = f" ({reason})" if reason else ""
+        msg = f"SYSTEM STATE -> {state.value}{suffix}"
+        if state in (SystemState.DEGRADED, SystemState.FAULT, SystemState.CALIBRATION_REQUIRED):
+            print(msg, file=sys.stderr)
+        elif state in (SystemState.RECOVERY_CHECK, SystemState.MONITORING):
+            print(msg)
 
     try:
         while max_frames is None or frames < max_frames:
@@ -118,9 +144,43 @@ def run_guard(
                 frame = source.read()
             except EndOfSource:
                 break
+            except CameraError as err:
+                camera_failures += 1
+                guard.alarm.set_fault()
+                guard.system_state.transition(SystemState.FAULT, f"camera error: {err}")
+                _report_system_state(SystemState.FAULT, f"camera error: {err}")
+                print(
+                    f"CAMERA FAULT ({camera_failures}/{max_camera_retries}): {err}",
+                    file=sys.stderr,
+                )
+                if not alarm_controller.command_active:
+                    alarm_controller.trigger()
+                    fault_alarm_active = True
+                if display:
+                    h, w = cfg.intrinsics.height, cfg.intrinsics.width
+                    banner = np.zeros((h, w, 3), dtype=np.uint8)
+                    cv2.putText(banner, f"SYSTEM FAULT: {err}", (12, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 255), 2)
+                    cv2.imshow(WINDOW_NAME, banner)
+                    cv2.waitKey(1)
+                if camera_failures >= max_camera_retries:
+                    print("ERROR: camera recovery retries exhausted; exiting guard loop.", file=sys.stderr)
+                    break
+                if camera_retry_delay_s > 0:
+                    time.sleep(camera_retry_delay_s)
+                continue
+
+            if camera_failures > 0:
+                camera_failures = 0
+                guard.alarm.clear_fault()
+                if fault_alarm_active:
+                    alarm_controller.clear()
+                    fault_alarm_active = False
+                if guard.bg_model.is_ready:
+                    guard.system_state.transition(SystemState.RECOVERY_CHECK, "camera stream restored")
             frames += 1
             last_ts = frame.timestamp
             res = guard.process(frame)
+            _report_system_state(res.system_state, guard.system_state.reason)
             if res.triggered:
                 alarms += 1
                 alarm_controller.trigger(event_id=alarms)
