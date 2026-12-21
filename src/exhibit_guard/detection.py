@@ -9,7 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from exhibit_guard import geometry
+from exhibit_guard import enrollment, geometry
 from exhibit_guard.alarm import AlarmMachine, AlarmState
 from exhibit_guard.config import Config, atomic_write_bytes, sha256_file
 from exhibit_guard.sources import Frame
@@ -354,6 +354,7 @@ class GuardResult:
     event_start_s: float | None
     event_end_s: float | None
     system_state: SystemState = SystemState.STARTING
+    exhibit_missing: bool = False
 
 
 def monitored_box(cfg: Config) -> geometry.Box:
@@ -381,6 +382,8 @@ class Guard:
         max_range_m: float = 5.0,
         min_bg_coverage: float = 0.5,
         max_frame_gap_s: float | None = None,
+        exhibit_profile: enrollment.ExhibitProfile | None = None,
+        missing_frames_threshold: int = 5,
     ):
         self.cfg = cfg
         self.bg_model = bg_model if bg_model is not None else BackgroundModel(target_frames=learn_frames)
@@ -392,6 +395,9 @@ class Guard:
         self.max_range_m = float(max_range_m)
         self.min_bg_coverage = float(min_bg_coverage)
         self.max_frame_gap_s = max_frame_gap_s
+        self.exhibit_profile = exhibit_profile
+        self.missing_frames_threshold = max(1, int(missing_frames_threshold))
+        self._missing_streak = 0
         self._last_timestamp_s: float | None = None
         self.tracker = CentroidTracker()
         self.alarm = AlarmMachine(cfg.detection.dwell_ms, cfg.detection.cooldown_s)
@@ -412,6 +418,7 @@ class Guard:
         self.bg_model.reset()
         self.tracker.reset()
         self.alarm.reset()
+        self._missing_streak = 0
         self._last_timestamp_s = None
         self.system_state.reset(SystemState.STARTING, "background reset")
 
@@ -548,7 +555,16 @@ class Guard:
             blocked_fraction=self.blocked_fraction,
             min_bg_coverage=self.min_bg_coverage,
         )
-        step = self.alarm.update(has_intrusion=len(blobs) > 0, timestamp_s=ts)
+        exhibit_missing = False
+        if self.exhibit_profile is not None and not blocked:
+            present, _ = enrollment.check_exhibit_present(frame.color, cleaned, self.exhibit_profile)
+            if present:
+                self._missing_streak = 0
+            else:
+                self._missing_streak += 1
+                exhibit_missing = self._missing_streak >= self.missing_frames_threshold
+
+        step = self.alarm.update(has_intrusion=(len(blobs) > 0 or exhibit_missing), timestamp_s=ts)
         sys_state = self.system_state.update(
             bg_ready=True,
             alarm_state=step.state,
@@ -568,4 +584,5 @@ class Guard:
             event_start_s=step.event_start_s,
             event_end_s=step.event_end_s,
             system_state=sys_state,
+            exhibit_missing=exhibit_missing,
         )

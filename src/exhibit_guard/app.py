@@ -9,7 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from exhibit_guard import __version__, calibration, config, geometry, synthetic
+from exhibit_guard import __version__, calibration, config, enrollment, geometry, synthetic
 from exhibit_guard.alarm import AlarmController, AlarmState, AudibleOutput, VisualAlertOutput
 from exhibit_guard.detection import BackgroundModel, Guard, GuardResult, clean_depth, monitored_box
 from exhibit_guard.logger import DEFAULT_EVENTS_DIR, EventLogger
@@ -82,7 +82,7 @@ def _draw_guard_hud(
         status = f"STARTING: LEARNING BG {int(res.bg_progress * 100)}%"
         status_color = (255, 200, 0)
     elif res.system_state == SystemState.ALARM or res.state == AlarmState.ALARM:
-        status = "ALARM!"
+        status = "ALARM: EXHIBIT MISSING!" if res.exhibit_missing else "ALARM!"
         status_color = (0, 0, 255)
         cv2.rectangle(vis, (0, 0), (vis.shape[1] - 1, 45), (0, 0, 200), -1)
     elif res.system_state in (SystemState.DEGRADED, SystemState.RECOVERY_CHECK):
@@ -122,6 +122,7 @@ def run_guard(
     allow_placeholder: bool = False,
     allow_bg_reset: bool = False,
     check_rgb: bool = False,
+    exhibit_profile_path: Path | None = None,
 ) -> int:
     """Run Guard mode over any DepthSource; returns number of alarms triggered."""
     cfg = _sync_intrinsics(cfg, source)
@@ -140,7 +141,23 @@ def run_guard(
                 file=sys.stderr,
             )
             return 0
-    guard = Guard(cfg, bg_model=bg_model, learn_frames=learn_frames, recovery_frames=recovery_frames)
+    exhibit_profile = None
+    if exhibit_profile_path is not None and Path(exhibit_profile_path).exists():
+        exhibit_profile = enrollment.ExhibitProfile.load(exhibit_profile_path)
+        expected_shape = (cfg.intrinsics.height, cfg.intrinsics.width)
+        if exhibit_profile.mask.shape != expected_shape:
+            print(
+                f"SYSTEM STATE -> FAULT (exhibit profile shape {exhibit_profile.mask.shape} does not match intrinsics {expected_shape})",
+                file=sys.stderr,
+            )
+            return 0
+    guard = Guard(
+        cfg,
+        bg_model=bg_model,
+        learn_frames=learn_frames,
+        recovery_frames=recovery_frames,
+        exhibit_profile=exhibit_profile,
+    )
     logger = event_logger if event_logger is not None else EventLogger(events_dir=events_dir)
     owns_controller = alarm_controller is None
     if alarm_controller is None:
@@ -414,6 +431,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scenario", choices=sorted(synthetic.SCENARIOS), default="empty")
     parser.add_argument("--config", type=Path, default=config.DEFAULT_PATH)
     parser.add_argument("--background", type=Path, default=None, help="path to background.npz (defaults next to config)")
+    parser.add_argument("--exhibit-profile", type=Path, default=None, help="optional exhibit_profile.npz for missing-exhibit alarms")
     parser.add_argument("--events-dir", type=Path, default=DEFAULT_EVENTS_DIR)
     parser.add_argument("--marker-size", type=float, default=0.10, help="ArUco marker side length in metres")
     parser.add_argument("--marker-id", type=int, default=None)
@@ -465,6 +483,7 @@ def main(argv: list[str] | None = None) -> int:
                 allow_placeholder=args.allow_placeholder,
                 allow_bg_reset=args.allow_bg_reset,
                 check_rgb=(args.source == "realsense"),
+                exhibit_profile_path=args.exhibit_profile,
             )
             print(f"Guard finished: {alarms} alarm(s) triggered.")
     finally:
