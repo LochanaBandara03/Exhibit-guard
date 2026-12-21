@@ -41,9 +41,7 @@ def marker_pose(
     if ids is None:
         return None
     matches = [c for c, i in zip(corners, ids.ravel(), strict=True) if marker_id is None or i == marker_id]
-    if not matches:
-        return None
-    if marker_id is None and len(matches) > 1:
+    if not matches or len(matches) > 1:
         return None
     half = marker_size_m / 2.0
     obj = np.array([[-half, half, 0.0], [half, half, 0.0], [half, -half, 0.0], [-half, -half, 0.0]])
