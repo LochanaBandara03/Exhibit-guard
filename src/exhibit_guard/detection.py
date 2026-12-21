@@ -1,5 +1,6 @@
 """Foreground mask, blob detection, tracking and Guard pipeline."""
 
+import io
 import math
 import warnings
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ import numpy as np
 
 from exhibit_guard import geometry
 from exhibit_guard.alarm import AlarmMachine, AlarmState
-from exhibit_guard.config import Config
+from exhibit_guard.config import Config, atomic_write_bytes, sha256_file
 from exhibit_guard.sources import Frame
 from exhibit_guard.state import SystemState, SystemStateTracker
 
@@ -105,7 +106,12 @@ class BackgroundModel:
     def save(self, path: str | Path) -> None:
         if not self.is_ready:
             raise ValueError("cannot save an unready BackgroundModel")
-        np.savez_compressed(Path(path), median=self.median, std=self.std, target_frames=self.target_frames)
+        target = Path(path)
+        buf = io.BytesIO()
+        np.savez_compressed(buf, median=self.median, std=self.std, target_frames=self.target_frames)
+        atomic_write_bytes(target, buf.getvalue())
+        digest = sha256_file(target)
+        atomic_write_bytes(target.with_name(f"{target.name}.sha256"), f"{digest}  {target.name}\n".encode())
 
     @classmethod
     def load(cls, path: str | Path) -> "BackgroundModel":

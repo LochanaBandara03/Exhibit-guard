@@ -1,5 +1,7 @@
 """Configuration: intrinsics, world transform, box and detection parameters."""
 
+import hashlib
+import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -202,9 +204,39 @@ def _plain(value):
     return value
 
 
+def atomic_write_bytes(path: str | Path, data: bytes) -> None:
+    """Write bytes atomically via temp file + fsync + os.replace."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        with tmp.open("wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, target)
+    except Exception:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def sha256_file(path: str | Path) -> str:
+    """Return hex SHA-256 digest of a file."""
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def save(cfg, path=DEFAULT_PATH):
     validate(cfg)
-    Path(path).write_text(yaml.safe_dump(_plain(asdict(cfg)), sort_keys=False), encoding="utf-8")
+    target = Path(path)
+    payload = yaml.safe_dump(_plain(asdict(cfg)), sort_keys=False).encode("utf-8")
+    atomic_write_bytes(target, payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    atomic_write_bytes(target.with_name(f"{target.name}.sha256"), f"{digest}  {target.name}\n".encode())
 
 
 def is_placeholder(cfg) -> bool:

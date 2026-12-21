@@ -158,6 +158,13 @@ def run_guard(
     awaiting_bg_reset_confirm = False
     last_system_state: SystemState | None = None
 
+    def _audit(event_type: str, message: str, **details: object) -> None:
+        if isinstance(logger, EventLogger):
+            try:
+                logger.audit.log(event_type, message, **details)
+            except OSError as err:
+                print(f"ERROR: audit logging failed: {err}", file=sys.stderr)
+
     def _report_system_state(state: SystemState, reason: str | None = None) -> None:
         nonlocal last_system_state
         if state == last_system_state:
@@ -169,7 +176,9 @@ def run_guard(
             print(msg, file=sys.stderr)
         elif state in (SystemState.RECOVERY_CHECK, SystemState.MONITORING):
             print(msg)
+        _audit("state_transition", msg, state=state.value, reason=reason or "")
 
+    _audit("startup", "guard mode started", display=display, allow_placeholder=allow_placeholder)
     try:
         while max_frames is None or frames < max_frames:
             try:
@@ -226,7 +235,10 @@ def run_guard(
             if alarm_controller.has_fault:
                 print("WARNING: alarm output fault active", file=sys.stderr)
             try:
-                logger.handle(frame, res, cfg)
+                if isinstance(logger, EventLogger):
+                    logger.handle(frame, res, cfg, alarm_requested=alarm_controller.command_active)
+                else:
+                    logger.handle(frame, res, cfg)
             except Exception as err:
                 print(f"ERROR: event logging failed (alarm not suppressed): {err}", file=sys.stderr)
             if display:
@@ -247,6 +259,7 @@ def run_guard(
                     if key == ord("y"):
                         guard.reset_background()
                         alarm_controller.clear()
+                        _audit("background_reset", "operator confirmed maintenance background reset")
                         print("MAINTENANCE AUDIT: background reset confirmed by operator", file=sys.stderr)
                     else:
                         print("MAINTENANCE: background reset cancelled", file=sys.stderr)
@@ -260,6 +273,7 @@ def run_guard(
                         awaiting_bg_reset_confirm = True
                         print("MAINTENANCE: press 'y' to confirm background reset, any other key to cancel", file=sys.stderr)
     finally:
+        _audit("shutdown", "guard mode stopped", alarms=alarms)
         if owns_controller:
             alarm_controller.close()
         try:
