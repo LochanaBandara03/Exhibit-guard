@@ -1,5 +1,6 @@
 """Foreground mask, blob detection, tracking and Guard pipeline."""
 
+import math
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,13 +15,38 @@ from exhibit_guard.sources import Frame
 from exhibit_guard.state import SystemState, SystemStateTracker
 
 
-def clean_depth(depth_m: np.ndarray, median_ksize: int = 3) -> np.ndarray:
-    """Convert non-positive/invalid depth to NaN and apply an optional hole-preserving median filter."""
+def clean_depth(
+    depth_m: np.ndarray,
+    median_ksize: int = 3,
+    min_range_m: float = 0.0,
+    max_range_m: float = math.inf,
+) -> np.ndarray:
+    """Convert invalid/out-of-range depth to NaN and apply an unbiased hole-preserving median filter."""
     depth = np.asarray(depth_m, dtype=np.float32)
-    valid = np.isfinite(depth) & (depth > 0.0)
+    valid = np.isfinite(depth) & (depth > 0.0) & (depth >= min_range_m) & (depth <= max_range_m)
     if median_ksize >= 3:
         filled = np.where(valid, depth, 0.0)
-        blurred = cv2.medianBlur(filled, median_ksize)
+        blurred = cv2.medianBlur(filled, median_ksize).astype(np.float64)
+        # Recompute true valid-only median for pixels touching holes so zero-fill cannot bias depth downward.
+        invalid_u8 = (~valid).astype(np.uint8)
+        kernel = np.ones((median_ksize, median_ksize), dtype=np.uint8)
+        needs_fix = valid & (cv2.dilate(invalid_u8, kernel) > 0)
+        if np.any(needs_fix):
+            pad = median_ksize // 2
+            depth_nan = np.where(valid, depth, np.nan)
+            padded = np.pad(depth_nan, pad, mode="constant", constant_values=np.nan)
+            ys, xs = np.nonzero(needs_fix)
+            windows = np.stack(
+                [
+                    padded[ys + dy, xs + dx]
+                    for dy in range(median_ksize)
+                    for dx in range(median_ksize)
+                ],
+                axis=1,
+            )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", category=RuntimeWarning)
+                blurred[ys, xs] = np.nanmedian(windows, axis=1)
         out = np.where(valid & (blurred > 0.0), blurred, np.nan)
         return out.astype(np.float64)
     return np.where(valid, depth, np.nan).astype(np.float64)
@@ -272,8 +298,9 @@ def is_view_blocked(
     k: float,
     floor_m: float,
     blocked_fraction: float = 0.5,
+    min_bg_coverage: float = 0.5,
 ) -> bool:
-    """True when a large fraction of the projected box is unknown depth or occluded in front of the box."""
+    """True when the box is unobservable, BG coverage is insufficient, or too much of the ROI is occluded."""
     if not bg_model.is_ready:
         return False
     corners = box.corners()
@@ -295,6 +322,9 @@ def is_view_blocked(
     roi_depth = depth_m[in_roi]
     roi_bg = bg_model.median[in_roi]
     roi_std = bg_model.std[in_roi]
+    bg_valid = np.isfinite(roi_bg) & np.isfinite(roi_std)
+    if float(np.sum(bg_valid)) / total < min_bg_coverage:
+        return True
     unknown = ~np.isfinite(roi_depth)
     min_box_cam_z = float(np.min(cam_corners[:, 2]))
     threshold = np.maximum(k * roi_std, floor_m)
@@ -341,12 +371,22 @@ class Guard:
         open_ksize: int = 3,
         blocked_fraction: float = 0.5,
         recovery_frames: int = 5,
+        min_range_m: float = 0.3,
+        max_range_m: float = 5.0,
+        min_bg_coverage: float = 0.5,
+        max_frame_gap_s: float | None = None,
     ):
         self.cfg = cfg
         self.bg_model = bg_model if bg_model is not None else BackgroundModel(target_frames=learn_frames)
         self.median_ksize = median_ksize
         self.open_ksize = open_ksize
         self.blocked_fraction = blocked_fraction
+        # Starting D435 bounds per next_phase_plan.md P1.4 (replace with measured values in P2.3).
+        self.min_range_m = float(min_range_m)
+        self.max_range_m = float(max_range_m)
+        self.min_bg_coverage = float(min_bg_coverage)
+        self.max_frame_gap_s = max_frame_gap_s
+        self._last_timestamp_s: float | None = None
         self.tracker = CentroidTracker()
         self.alarm = AlarmMachine(cfg.detection.dwell_ms, cfg.detection.cooldown_s)
         self.system_state = SystemStateTracker(recovery_frames=recovery_frames)
@@ -366,13 +406,71 @@ class Guard:
         self.bg_model.reset()
         self.tracker.reset()
         self.alarm.reset()
+        self._last_timestamp_s = None
         self.system_state.reset(SystemState.STARTING, "background reset")
 
     def process(self, frame: Frame) -> GuardResult:
-        cleaned = clean_depth(frame.depth_m, median_ksize=self.median_ksize)
+        ts = float(frame.timestamp)
+        empty_mask = np.zeros(frame.depth_m.shape, dtype=bool)
+        if not math.isfinite(ts) or (self._last_timestamp_s is not None and ts < self._last_timestamp_s):
+            self.alarm.set_fault()
+            sys_state = self.system_state.update(
+                bg_ready=self.bg_model.is_ready,
+                alarm_state=self.alarm.state,
+                view_blocked=False,
+                fault_active=True,
+                reason="non-finite or non-monotonic timestamp",
+            )
+            return GuardResult(
+                state=self.alarm.state,
+                triggered=False,
+                ended=False,
+                blobs=[],
+                tracks=[],
+                view_blocked=True,
+                bg_ready=self.bg_model.is_ready,
+                bg_progress=self.bg_model.progress,
+                fg_mask=empty_mask,
+                event_start_s=None,
+                event_end_s=None,
+                system_state=sys_state,
+            )
+        stale_gap = (
+            self.max_frame_gap_s is not None
+            and self._last_timestamp_s is not None
+            and (ts - self._last_timestamp_s) > self.max_frame_gap_s
+        )
+        self._last_timestamp_s = ts
+        if stale_gap:
+            sys_state = self.system_state.update(
+                bg_ready=self.bg_model.is_ready,
+                alarm_state=self.alarm.state,
+                view_blocked=True,
+                reason="stale frame gap",
+            )
+            return GuardResult(
+                state=self.alarm.state,
+                triggered=False,
+                ended=False,
+                blobs=[],
+                tracks=[],
+                view_blocked=True,
+                bg_ready=self.bg_model.is_ready,
+                bg_progress=self.bg_model.progress,
+                fg_mask=empty_mask,
+                event_start_s=None,
+                event_end_s=None,
+                system_state=sys_state,
+            )
+
+        cleaned = clean_depth(
+            frame.depth_m,
+            median_ksize=self.median_ksize,
+            min_range_m=self.min_range_m,
+            max_range_m=self.max_range_m,
+        )
         if not self.bg_model.is_ready:
             self.bg_model.add_frame(cleaned)
-            empty_mask = np.zeros(cleaned.shape, dtype=bool)
             sys_state = self.system_state.update(
                 bg_ready=False,
                 alarm_state=self.alarm.state,
@@ -396,9 +494,15 @@ class Guard:
 
         # Check 2-D depth difference first so we only deproject and box-test nearer pixels.
         threshold = np.maximum(self.cfg.detection.background_k * self.bg_model.std, self.cfg.detection.depth_floor_m)
-        valid = np.isfinite(cleaned) & np.isfinite(self.bg_model.median) & np.isfinite(threshold)
+        bg_finite = np.isfinite(self.bg_model.median) & np.isfinite(threshold)
+        valid = np.isfinite(cleaned) & bg_finite
         nearer = np.zeros(cleaned.shape, dtype=bool)
         nearer[valid] = cleaned[valid] < (self.bg_model.median[valid] - threshold[valid])
+        # Conservative rule: valid depth over NaN BG pixels at/nearer than the back of the box is tested against the 3-D box.
+        cam_corners = geometry.apply_transform(geometry.invert_transform(self.T_world_cam), self.box.corners())
+        max_box_cam_z = float(np.max(cam_corners[:, 2]))
+        nan_bg_near = np.isfinite(cleaned) & ~bg_finite & (cleaned <= max_box_cam_z)
+        nearer |= nan_bg_near
 
         ys, xs = np.nonzero(nearer)
         if ys.size == 0:
@@ -436,8 +540,9 @@ class Guard:
             self.cfg.detection.background_k,
             self.cfg.detection.depth_floor_m,
             blocked_fraction=self.blocked_fraction,
+            min_bg_coverage=self.min_bg_coverage,
         )
-        step = self.alarm.update(has_intrusion=len(blobs) > 0, timestamp_s=frame.timestamp)
+        step = self.alarm.update(has_intrusion=len(blobs) > 0, timestamp_s=ts)
         sys_state = self.system_state.update(
             bg_ready=True,
             alarm_state=step.state,

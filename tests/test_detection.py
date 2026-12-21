@@ -253,3 +253,43 @@ def test_guard_degraded_and_recovery_gate_on_blocked_view():
     assert guard.process(blocked).system_state == SystemState.DEGRADED
     assert guard.process(Frame(clear.color, clear.depth_m, 0.2)).system_state == SystemState.RECOVERY_CHECK
     assert guard.process(Frame(clear.color, clear.depth_m, 0.3)).system_state == SystemState.MONITORING
+
+
+def test_clean_depth_range_bounds_and_unbiased_hole_median():
+    depth = np.full((5, 5), 2.0, dtype=np.float64)
+    depth[0, 0] = 0.1  # below min_range_m
+    depth[0, 1] = 6.0  # above max_range_m
+    depth[2, 2] = 0.0  # hole
+    cleaned = clean_depth(depth, median_ksize=3, min_range_m=0.3, max_range_m=5.0)
+    assert np.isnan(cleaned[0, 0])
+    assert np.isnan(cleaned[0, 1])
+    assert np.isnan(cleaned[2, 2])
+    # Neighbor of hole must remain unbiased at 2.0 (zero-fill previously pulled it downward).
+    assert cleaned[2, 1] == pytest.approx(2.0)
+    assert cleaned[1, 2] == pytest.approx(2.0)
+
+
+def test_is_view_blocked_when_bg_coverage_insufficient():
+    from exhibit_guard.detection import monitored_box
+
+    cfg = _cfg_for_synthetic()
+    bg = _planar_bg(np.nan, h=480, w=640)
+    depth = np.full((480, 640), 2.0, dtype=np.float64)
+    assert is_view_blocked(depth, bg, monitored_box(cfg), cfg.world.matrix(), cfg.intrinsics.matrix(), k=3.0, floor_m=0.01) is True
+
+
+def test_guard_timestamp_monotonicity_and_stale_gap():
+    from exhibit_guard.alarm import AlarmState
+    from exhibit_guard.state import SystemState
+
+    cfg = _cfg_for_synthetic()
+    bg = _planar_bg(2.0, h=480, w=640)
+    guard = Guard(cfg, bg_model=bg, max_frame_gap_s=1.0)
+    img = np.zeros((480, 640, 3), dtype=np.uint8)
+    d = np.full((480, 640), 2.0, dtype=np.float64)
+
+    assert guard.process(Frame(img, d, 1.0)).system_state == SystemState.MONITORING
+    assert guard.process(Frame(img, d, 5.0)).system_state == SystemState.DEGRADED
+    fault_res = guard.process(Frame(img, d, 4.0))
+    assert fault_res.system_state == SystemState.FAULT
+    assert fault_res.state == AlarmState.FAULT

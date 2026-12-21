@@ -1,5 +1,6 @@
 """Dwell timer, alarm state machine, and non-blocking alarm output controller."""
 
+import math
 import sys
 import threading
 from collections.abc import Callable, Iterable
@@ -235,12 +236,14 @@ class AlarmMachine:
         self._suspect_since: float | None = None
         self._alarm_start: float | None = None
         self._cooldown_since: float | None = None
+        self._last_ts: float | None = None
 
     def reset(self) -> None:
         self.state = AlarmState.IDLE
         self._suspect_since = None
         self._alarm_start = None
         self._cooldown_since = None
+        self._last_ts = None
 
     def set_fault(self) -> None:
         self.reset()
@@ -252,6 +255,11 @@ class AlarmMachine:
 
     def update(self, has_intrusion: bool, timestamp_s: float) -> AlarmStep:
         ts = float(timestamp_s)
+        if not math.isfinite(ts):
+            raise ValueError("timestamp_s must be finite")
+        if self._last_ts is not None and ts < self._last_ts:
+            raise ValueError(f"timestamp_s must be monotonic (got {ts} < {self._last_ts})")
+        self._last_ts = ts
         triggered = False
         ended = False
         event_start = self._alarm_start
