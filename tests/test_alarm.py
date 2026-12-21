@@ -144,3 +144,12 @@ def test_alarm_controller_tracks_command_and_feedback_separately():
     ctrl.clear()
     assert ctrl.command_active is False
     assert visual.active is False
+
+
+def test_alarm_machine_rejects_non_finite_and_backwards_timestamps():
+    m = AlarmMachine(dwell_ms=100.0, cooldown_s=1.0)
+    with pytest.raises(ValueError, match="finite"):
+        m.update(True, float("nan"))
+    m.update(False, 2.0)
+    with pytest.raises(ValueError, match="monotonic"):
+        m.update(True, 1.5)
