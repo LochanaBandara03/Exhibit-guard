@@ -11,6 +11,7 @@ from exhibit_guard import geometry
 from exhibit_guard.alarm import AlarmMachine, AlarmState
 from exhibit_guard.config import Config
 from exhibit_guard.sources import Frame
+from exhibit_guard.state import SystemState, SystemStateTracker
 
 
 def clean_depth(depth_m: np.ndarray, median_ksize: int = 3) -> np.ndarray:
@@ -278,7 +279,8 @@ def is_view_blocked(
     corners = box.corners()
     cam_corners = geometry.apply_transform(geometry.invert_transform(T_world_cam), corners)
     if np.any(cam_corners[:, 2] <= 0):
-        return False
+        # Fail closed when any box corner is behind the camera (unobservable).
+        return True
     pixels = geometry.project_points(corners, T_world_cam, K)
     hull = cv2.convexHull(np.rint(pixels).astype(np.int32))
     h, w = depth_m.shape
@@ -287,7 +289,8 @@ def is_view_blocked(
     in_roi = roi_mask > 0
     total = int(np.sum(in_roi))
     if total == 0:
-        return False
+        # Fail closed when the protected box lies outside the field of view.
+        return True
 
     roi_depth = depth_m[in_roi]
     roi_bg = bg_model.median[in_roi]
@@ -314,6 +317,7 @@ class GuardResult:
     fg_mask: np.ndarray
     event_start_s: float | None
     event_end_s: float | None
+    system_state: SystemState = SystemState.STARTING
 
 
 class Guard:
@@ -327,6 +331,7 @@ class Guard:
         median_ksize: int = 3,
         open_ksize: int = 3,
         blocked_fraction: float = 0.5,
+        recovery_frames: int = 5,
     ):
         self.cfg = cfg
         self.bg_model = bg_model if bg_model is not None else BackgroundModel(target_frames=learn_frames)
@@ -335,6 +340,7 @@ class Guard:
         self.blocked_fraction = blocked_fraction
         self.tracker = CentroidTracker()
         self.alarm = AlarmMachine(cfg.detection.dwell_ms, cfg.detection.cooldown_s)
+        self.system_state = SystemStateTracker(recovery_frames=recovery_frames)
         self._update_geometry(cfg)
 
     def _update_geometry(self, cfg: Config) -> None:
@@ -356,12 +362,19 @@ class Guard:
         self.bg_model.reset()
         self.tracker.reset()
         self.alarm.reset()
+        self.system_state.reset(SystemState.STARTING, "background reset")
 
     def process(self, frame: Frame) -> GuardResult:
         cleaned = clean_depth(frame.depth_m, median_ksize=self.median_ksize)
         if not self.bg_model.is_ready:
             self.bg_model.add_frame(cleaned)
             empty_mask = np.zeros(cleaned.shape, dtype=bool)
+            sys_state = self.system_state.update(
+                bg_ready=False,
+                alarm_state=self.alarm.state,
+                view_blocked=False,
+                reason="learning background",
+            )
             return GuardResult(
                 state=self.alarm.state,
                 triggered=False,
@@ -374,6 +387,7 @@ class Guard:
                 fg_mask=empty_mask,
                 event_start_s=None,
                 event_end_s=None,
+                system_state=sys_state,
             )
 
         # Check 2-D depth difference first so we only deproject and box-test nearer pixels.
@@ -420,6 +434,11 @@ class Guard:
             blocked_fraction=self.blocked_fraction,
         )
         step = self.alarm.update(has_intrusion=len(blobs) > 0, timestamp_s=frame.timestamp)
+        sys_state = self.system_state.update(
+            bg_ready=True,
+            alarm_state=step.state,
+            view_blocked=blocked,
+        )
 
         return GuardResult(
             state=step.state,
@@ -433,4 +452,5 @@ class Guard:
             fg_mask=fg_clean,
             event_start_s=step.event_start_s,
             event_end_s=step.event_end_s,
+            system_state=sys_state,
         )

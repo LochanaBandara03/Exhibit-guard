@@ -197,3 +197,59 @@ def test_guard_pipeline_performance_640x480():
     elapsed = time.perf_counter() - t0
     ms_per_frame = (elapsed / 30.0) * 1000.0
     assert ms_per_frame < 33.3, f"pipeline took {ms_per_frame:.1f} ms/frame (> 33.3 ms)"
+
+
+def test_is_view_blocked_fails_closed_behind_camera_and_offscreen():
+    cfg = _cfg_for_synthetic()
+    bg = _planar_bg(2.0, h=48, w=64)
+    depth = np.full((48, 64), 2.0, dtype=np.float64)
+    K = cfg.intrinsics.matrix()
+    T = cfg.world.matrix()
+
+    # Behind camera: z <= 0 in camera frame
+    behind = geometry.Box(centre=(0.0, 0.0, -5.0), size=(0.4, 0.4, 0.4), yaw=0.0)
+    T_identity = np.eye(4, dtype=np.float64)
+    assert is_view_blocked(depth, bg, behind, T_identity, K, k=3.0, floor_m=0.01) is True
+
+    # Far outside field of view: total ROI pixels == 0
+    offscreen = geometry.Box(centre=(100.0, 100.0, 2.0), size=(0.4, 0.4, 0.4), yaw=0.0)
+    assert is_view_blocked(depth, bg, offscreen, T, K, k=3.0, floor_m=0.01) is True
+
+
+def test_guard_reports_starting_system_state_while_learning_background():
+    from exhibit_guard.state import SystemState
+
+    cfg = _cfg_for_synthetic()
+    guard = Guard(cfg, learn_frames=3)
+    frame = Frame(
+        color=np.zeros((48, 64, 3), dtype=np.uint8),
+        depth_m=np.full((48, 64), 2.0, dtype=np.float64),
+        timestamp=0.0,
+    )
+    res = guard.process(frame)
+    assert not res.bg_ready
+    assert res.system_state == SystemState.STARTING
+
+
+def test_guard_degraded_and_recovery_gate_on_blocked_view():
+    from exhibit_guard.state import SystemState
+
+    cfg = _cfg_for_synthetic()
+    bg = _planar_bg(2.0, h=480, w=640)
+    guard = Guard(cfg, bg_model=bg, recovery_frames=2)
+
+    clear = Frame(
+        color=np.zeros((480, 640, 3), dtype=np.uint8),
+        depth_m=np.full((480, 640), 2.0, dtype=np.float64),
+        timestamp=0.0,
+    )
+    blocked = Frame(
+        color=np.zeros((480, 640, 3), dtype=np.uint8),
+        depth_m=np.full((480, 640), np.nan, dtype=np.float64),
+        timestamp=0.1,
+    )
+
+    assert guard.process(clear).system_state == SystemState.MONITORING
+    assert guard.process(blocked).system_state == SystemState.DEGRADED
+    assert guard.process(Frame(clear.color, clear.depth_m, 0.2)).system_state == SystemState.RECOVERY_CHECK
+    assert guard.process(Frame(clear.color, clear.depth_m, 0.3)).system_state == SystemState.MONITORING

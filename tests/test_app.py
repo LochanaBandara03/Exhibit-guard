@@ -135,3 +135,66 @@ def test_run_guard_triggers_alarm_before_failing_logger(tmp_path, monkeypatch):
     assert alarms == 1
     assert ctrl.trigger_count == 1
     assert order == ["alarm", "logger"]
+
+
+def test_run_guard_handles_camera_error_fault_and_recovery(tmp_path, capsys):
+    from exhibit_guard import synthetic
+    from exhibit_guard.alarm import AlarmController, AlarmOutput, OutputStatus
+    from exhibit_guard.sources import CameraError, EndOfSource
+
+    class RecordingOutput(AlarmOutput):
+        name = "fault_recorder"
+
+        def __init__(self):
+            self.triggers = 0
+            self.clears = 0
+
+        def trigger(self, event_id: int | None = None) -> OutputStatus:
+            self.triggers += 1
+            return OutputStatus(name=self.name, requested=True, acknowledged=True)
+
+        def clear(self) -> OutputStatus:
+            self.clears += 1
+            return OutputStatus(name=self.name, requested=False, acknowledged=True)
+
+    class FlakySource:
+        intrinsics = synthetic.SYNTHETIC_INTRINSICS
+
+        def __init__(self):
+            self._calls = 0
+
+        def read(self):
+            self._calls += 1
+            if self._calls == 1:
+                raise CameraError("USB disconnected")
+            if self._calls == 2:
+                return Frame(
+                    color=np.zeros((48, 64, 3), dtype=np.uint8),
+                    depth_m=np.full((48, 64), 2.0, dtype=np.float64),
+                    timestamp=0.1,
+                )
+            raise EndOfSource()
+
+        def close(self):
+            pass
+
+    rec_out = RecordingOutput()
+    ctrl = AlarmController([rec_out])
+    cfg = config.load(config.DEFAULT_PATH)
+    app.run_guard(
+        FlakySource(),
+        cfg,
+        bg_path=tmp_path / "missing_bg.npz",
+        events_dir=tmp_path / "events",
+        learn_frames=1,
+        display=False,
+        beep=False,
+        alarm_controller=ctrl,
+        max_camera_retries=3,
+        camera_retry_delay_s=0.0,
+    )
+    err = capsys.readouterr().err
+    assert "SYSTEM STATE -> FAULT" in err
+    assert "CAMERA FAULT (1/3): USB disconnected" in err
+    assert rec_out.triggers == 1
+    assert rec_out.clears == 1
