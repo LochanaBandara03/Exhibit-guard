@@ -1,12 +1,11 @@
+import time
 from dataclasses import replace
 from pathlib import Path
-import time
 
 import numpy as np
 import pytest
 
 from exhibit_guard import config, geometry, synthetic
-from exhibit_guard.alarm import AlarmState
 from exhibit_guard.detection import (
     BackgroundModel,
     Blob,
@@ -23,7 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _cfg_for_synthetic():
-    base = config.load(config.DEFAULT_PATH)
     T = tuple(tuple(float(v) for v in row) for row in synthetic.SYNTHETIC_T_WORLD_CAM)
     return config.Config(
         intrinsics=synthetic.SYNTHETIC_INTRINSICS,

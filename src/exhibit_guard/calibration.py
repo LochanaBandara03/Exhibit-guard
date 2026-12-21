@@ -32,7 +32,7 @@ def marker_pose(image_bgr, K, marker_size_m, marker_id=None, dictionary=DEFAULT_
     corners, ids, _ = detector.detectMarkers(_gray(image_bgr))
     if ids is None:
         return None
-    matches = [c for c, i in zip(corners, ids.ravel()) if marker_id is None or i == marker_id]
+    matches = [c for c, i in zip(corners, ids.ravel(), strict=True) if marker_id is None or i == marker_id]
     if not matches:
         return None
     half = marker_size_m / 2.0

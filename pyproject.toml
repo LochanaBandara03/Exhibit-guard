@@ -17,7 +17,10 @@ dependencies = [
 realsense = ["pyrealsense2"]
 
 [dependency-groups]
-dev = ["pytest"]
+dev = [
+    "pytest",
+    "ruff>=0.17.8",
+]
 
 [project.scripts]
 exhibit-guard = "exhibit_guard.app:main"
@@ -25,3 +28,11 @@ exhibit-guard = "exhibit_guard.app:main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]

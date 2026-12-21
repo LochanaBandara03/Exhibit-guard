@@ -1,4 +1,3 @@
-from pathlib import Path
 
 import numpy as np
 
@@ -8,7 +7,7 @@ from exhibit_guard.sources import Frame, RecordingWriter
 
 
 def test_main_warns_while_intrinsics_are_placeholder(capsys):
-    rc = app.main()
+    rc = app.main(["--mode", "guard", "--source", "synthetic", "--scenario", "empty", "--no-display", "--no-beep", "--max-frames", "5"])
     assert rc == 0
     out = capsys.readouterr().out
     assert "WARNING" in out

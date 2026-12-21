@@ -7,9 +7,9 @@ Usage:
 """
 
 import argparse
+import sys
 from dataclasses import dataclass
 from pathlib import Path
-import sys
 
 import yaml
 
@@ -137,7 +137,7 @@ def format_markdown_table(rows_3d: list[EvalMetrics], rows_2d: list[EvalMetrics]
         "| Scenario | 3-D Depth Caught | 3-D False Alarms | 3-D Result | 2-D MOG2 Caught | 2-D False Alarms | 2-D Result |",
         "|---|---|---|---|---|---|---|",
     ]
-    for r3, r2 in zip(rows_3d, rows_2d):
+    for r3, r2 in zip(rows_3d, rows_2d, strict=True):
         lines.append(
             f"| {r3.scenario} | {r3.caught}/{r3.total_intrusions} | {r3.false_alarms} | {'PASS' if r3.passed else 'FAIL'} "
             f"| {r2.caught}/{r2.total_intrusions} | {r2.false_alarms} | {'PASS' if r2.passed else 'FAIL'} |"

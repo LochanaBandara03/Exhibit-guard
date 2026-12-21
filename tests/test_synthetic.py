@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 import yaml
 
-from exhibit_guard import config, geometry, synthetic as sy
+from exhibit_guard import config, geometry
+from exhibit_guard import synthetic as sy
 from exhibit_guard.sources import EndOfSource, PlaybackSource, RecordingWriter
 
 ROOT = Path(__file__).resolve().parents[1]

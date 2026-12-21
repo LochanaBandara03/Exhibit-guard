@@ -1,8 +1,8 @@
 """Foreground mask, blob detection, tracking and Guard pipeline."""
 
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
-import warnings
 
 import cv2
 import numpy as np
