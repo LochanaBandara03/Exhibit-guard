@@ -50,3 +50,48 @@ def test_placeholder_warning_is_reported_until_replaced(tmp_path):
     assert config.placeholder_warnings(real) == [
         p for p in config.placeholder_warnings(cfg) if "world" in p
     ]
+
+
+def test_nan_inf_and_reflection_matrix_are_rejected(tmp_path):
+    data = yaml.safe_load(config.DEFAULT_PATH.read_text(encoding="utf-8"))
+    data["world"]["T_world_cam"] = [
+        [-1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+    path = tmp_path / "reflect.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(config.ConfigError, match="determinant"):
+        config.load(path)
+
+    cfg = config.load(config.DEFAULT_PATH)
+    bad_nan = config.Config(
+        intrinsics=config.Intrinsics(float("nan"), 610.0, 320.0, 240.0, 640, 480, "factory"),
+        world=cfg.world,
+        box=cfg.box,
+        detection=cfg.detection,
+    )
+    with pytest.raises(config.ConfigError, match="finite"):
+        config.validate(bad_nan)
+
+
+def test_box_size_bounds_enforced(tmp_path):
+    cfg = config.load(config.DEFAULT_PATH)
+    too_small = config.Config(
+        intrinsics=cfg.intrinsics,
+        world=cfg.world,
+        box=config.Box(cfg.box.centre, (0.01, 0.4, 0.4), cfg.box.yaw),
+        detection=cfg.detection,
+    )
+    with pytest.raises(config.ConfigError, match="box.size"):
+        config.validate(too_small)
+
+    too_large = config.Config(
+        intrinsics=cfg.intrinsics,
+        world=cfg.world,
+        box=config.Box(cfg.box.centre, (0.4, 6.0, 0.4), cfg.box.yaw),
+        detection=cfg.detection,
+    )
+    with pytest.raises(config.ConfigError, match="box.size"):
+        config.validate(too_large)

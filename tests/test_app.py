@@ -7,7 +7,21 @@ from exhibit_guard.sources import Frame, RecordingWriter
 
 
 def test_main_warns_while_intrinsics_are_placeholder(capsys):
-    rc = app.main(["--mode", "guard", "--source", "synthetic", "--scenario", "empty", "--no-display", "--no-beep", "--max-frames", "5"])
+    rc = app.main(
+        [
+            "--mode",
+            "guard",
+            "--source",
+            "synthetic",
+            "--scenario",
+            "empty",
+            "--no-display",
+            "--no-beep",
+            "--max-frames",
+            "5",
+            "--allow-placeholder",
+        ]
+    )
     assert rc == 0
     out = capsys.readouterr().out
     assert "WARNING" in out
@@ -52,6 +66,7 @@ def test_headless_guard_mode_on_playback_folder_with_saved_background(tmp_path):
             str(events_dir),
             "--no-display",
             "--no-beep",
+            "--allow-placeholder",
         ]
     )
     assert rc == 0
@@ -130,6 +145,7 @@ def test_run_guard_triggers_alarm_before_failing_logger(tmp_path, monkeypatch):
         beep=False,
         alarm_controller=ctrl,
         event_logger=FailingLogger(),
+        allow_placeholder=True,
     )
 
     assert alarms == 1
@@ -192,9 +208,59 @@ def test_run_guard_handles_camera_error_fault_and_recovery(tmp_path, capsys):
         alarm_controller=ctrl,
         max_camera_retries=3,
         camera_retry_delay_s=0.0,
+        allow_placeholder=True,
     )
     err = capsys.readouterr().err
     assert "SYSTEM STATE -> FAULT" in err
     assert "CAMERA FAULT (1/3): USB disconnected" in err
     assert rec_out.triggers == 1
     assert rec_out.clears == 1
+
+
+class _NeverReadSource:
+    def __init__(self, intrinsics):
+        self.intrinsics = intrinsics
+
+    def read(self):
+        raise AssertionError("should not read frames when startup gate blocks monitoring")
+
+    def close(self):
+        pass
+
+
+def test_run_guard_refuses_placeholder_without_flag(tmp_path, capsys):
+    from exhibit_guard import synthetic
+
+    cfg = config.load(config.DEFAULT_PATH)
+    alarms = app.run_guard(
+        _NeverReadSource(synthetic.SYNTHETIC_INTRINSICS),
+        cfg,
+        bg_path=tmp_path / "missing_bg.npz",
+        events_dir=tmp_path / "events",
+        display=False,
+        beep=False,
+    )
+    assert alarms == 0
+    assert "CALIBRATION_REQUIRED" in capsys.readouterr().err
+
+
+def test_run_guard_rejects_mismatched_background_shape(tmp_path, capsys):
+    from exhibit_guard import synthetic
+
+    bg = BackgroundModel(target_frames=1)
+    bg.add_frame(np.full((48, 64), 2.0, dtype=np.float64))
+    bg_path = tmp_path / "background.npz"
+    bg.save(bg_path)
+
+    cfg = config.load(config.DEFAULT_PATH)
+    alarms = app.run_guard(
+        _NeverReadSource(synthetic.SYNTHETIC_INTRINSICS),
+        cfg,
+        bg_path=bg_path,
+        events_dir=tmp_path / "events",
+        display=False,
+        beep=False,
+        allow_placeholder=True,
+    )
+    assert alarms == 0
+    assert "background shape" in capsys.readouterr().err

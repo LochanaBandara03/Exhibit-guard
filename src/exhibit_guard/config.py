@@ -8,6 +8,9 @@ import yaml
 
 DEFAULT_PATH = Path(__file__).resolve().parents[2] / "config.yaml"
 INTRINSICS_SOURCES = ("placeholder", "factory", "chessboard")
+# Bounds per next_phase_plan.md P1.3 (0.05 m matches app.py setup floor; 5.0 m upper safety bound).
+MIN_BOX_SIZE_M = 0.05
+MAX_BOX_SIZE_M = 5.0
 
 
 class ConfigError(ValueError):
@@ -87,14 +90,22 @@ def _vector(section, name, path, length):
     return tuple(float(v) for v in values)
 
 
+def _validate_rigid_transform(matrix: np.ndarray, label: str) -> None:
+    if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
+        raise ConfigError(f"'{label}' must be a finite 4x4 matrix")
+    rot = matrix[:3, :3]
+    if not np.allclose(rot @ rot.T, np.eye(3), atol=1e-6) or not np.allclose(matrix[3], [0, 0, 0, 1]):
+        raise ConfigError(f"'{label}' is not a rigid transform")
+    if not np.isclose(np.linalg.det(rot), 1.0, atol=1e-4):
+        raise ConfigError(f"'{label}' rotation matrix must have determinant +1 (no reflection)")
+
+
 def _matrix4(section, name, path):
     rows = _field(section, name, path, list)
     if len(rows) != 4 or any(len(r) != 4 for r in rows):
         raise ConfigError(f"'{path}.{name}' must be a 4x4 matrix")
     matrix = np.array(rows, dtype=float)
-    rot = matrix[:3, :3]
-    if not np.allclose(rot @ rot.T, np.eye(3), atol=1e-6) or not np.allclose(matrix[3], [0, 0, 0, 1]):
-        raise ConfigError(f"'{path}.{name}' is not a rigid transform")
+    _validate_rigid_transform(matrix, f"{path}.{name}")
     return tuple(tuple(float(v) for v in r) for r in rows)
 
 
@@ -139,11 +150,18 @@ def validate(cfg):
     i = cfg.intrinsics
     if i.source not in INTRINSICS_SOURCES:
         raise ConfigError(f"'intrinsics.source' must be one of {INTRINSICS_SOURCES}")
+    if not np.all(np.isfinite([i.fx, i.fy, i.cx, i.cy])):
+        raise ConfigError("'intrinsics' values must be finite")
     if i.fx <= 0 or i.fy <= 0 or i.width <= 0 or i.height <= 0:
         raise ConfigError("'intrinsics' focal lengths and image size must be positive")
-    if any(s <= 0 for s in cfg.box.size):
-        raise ConfigError("'box.size' must be positive in every axis")
+    _validate_rigid_transform(np.array(cfg.world.T_world_cam, dtype=float), "world.T_world_cam")
+    if not np.all(np.isfinite([*cfg.box.centre, *cfg.box.size, cfg.box.yaw])):
+        raise ConfigError("'box' values must be finite")
+    if any(s < MIN_BOX_SIZE_M or s > MAX_BOX_SIZE_M for s in cfg.box.size):
+        raise ConfigError(f"'box.size' must be within [{MIN_BOX_SIZE_M}, {MAX_BOX_SIZE_M}] m in every axis")
     d = cfg.detection
+    if not np.all(np.isfinite([d.background_k, d.depth_floor_m, d.min_blob_area_cm2, d.dwell_ms, d.cooldown_s, d.box_margin_m])):
+        raise ConfigError("'detection' values must be finite")
     if d.background_k <= 0 or d.depth_floor_m < 0 or d.min_blob_area_cm2 < 0:
         raise ConfigError("'detection' background_k must be positive and the others non-negative")
     if d.dwell_ms < 0 or d.cooldown_s < 0 or d.box_margin_m < 0:
@@ -169,6 +187,10 @@ def _plain(value):
 def save(cfg, path=DEFAULT_PATH):
     validate(cfg)
     Path(path).write_text(yaml.safe_dump(_plain(asdict(cfg)), sort_keys=False), encoding="utf-8")
+
+
+def is_placeholder(cfg) -> bool:
+    return cfg.intrinsics.source == "placeholder" or cfg.world.source == "placeholder"
 
 
 def placeholder_warnings(cfg):

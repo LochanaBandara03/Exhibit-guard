@@ -320,6 +320,15 @@ class GuardResult:
     system_state: SystemState = SystemState.STARTING
 
 
+def monitored_box(cfg: Config) -> geometry.Box:
+    """Return the trimmed monitored volume (bottom face raised by box_margin_m)."""
+    margin = cfg.detection.box_margin_m
+    cx, cy, cz = cfg.box.centre
+    sx, sy, sz = cfg.box.size
+    trimmed_sz = max(0.01, sz - margin)
+    return geometry.Box(centre=(cx, cy, cz + margin / 2.0), size=(sx, sy, trimmed_sz), yaw=cfg.box.yaw)
+
+
 class Guard:
     """End-to-end 3-D depth guard pipeline (T2.1-T2.9), free of UI code."""
 
@@ -346,12 +355,7 @@ class Guard:
     def _update_geometry(self, cfg: Config) -> None:
         self.K = cfg.intrinsics.matrix()
         self.T_world_cam = cfg.world.matrix()
-        margin = cfg.detection.box_margin_m
-        cx, cy, cz = cfg.box.centre
-        sx, sy, sz = cfg.box.size
-        # Raise the bottom face by box_margin_m to avoid plinth surface noise.
-        trimmed_sz = max(0.01, sz - margin)
-        self.box = geometry.Box(centre=(cx, cy, cz + margin / 2.0), size=(sx, sy, trimmed_sz), yaw=cfg.box.yaw)
+        self.box = monitored_box(cfg)
 
     def update_config(self, cfg: Config) -> None:
         self.cfg = cfg

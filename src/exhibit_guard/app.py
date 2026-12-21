@@ -11,7 +11,7 @@ import numpy as np
 
 from exhibit_guard import __version__, calibration, config, geometry, synthetic
 from exhibit_guard.alarm import AlarmController, AlarmState, AudibleOutput, VisualAlertOutput
-from exhibit_guard.detection import BackgroundModel, Guard, GuardResult, clean_depth
+from exhibit_guard.detection import BackgroundModel, Guard, GuardResult, clean_depth, monitored_box
 from exhibit_guard.logger import DEFAULT_EVENTS_DIR, EventLogger
 from exhibit_guard.sources import CameraError, EndOfSource, PlaybackSource, RealSenseSource
 from exhibit_guard.state import SystemState
@@ -42,9 +42,17 @@ def _sync_intrinsics(cfg: config.Config, source) -> config.Config:
     return cfg
 
 
-def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Config, res: GuardResult) -> np.ndarray:
+def _draw_guard_hud(
+    frame_color: np.ndarray,
+    depth_m: np.ndarray,
+    cfg: config.Config,
+    res: GuardResult,
+    *,
+    allow_bg_reset: bool = False,
+    awaiting_bg_reset_confirm: bool = False,
+) -> np.ndarray:
     vis = frame_color.copy()
-    box = geometry.Box(centre=cfg.box.centre, size=cfg.box.size, yaw=cfg.box.yaw)
+    box = monitored_box(cfg)
     box_color = (0, 255, 0)
     if res.state == AlarmState.SUSPECT:
         box_color = (0, 255, 255)
@@ -87,7 +95,13 @@ def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Co
     cv2.putText(vis, status, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255) if res.state == AlarmState.ALARM else status_color, 2)
     if res.view_blocked:
         cv2.putText(vis, "DEGRADED: VIEW BLOCKED", (12, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 140, 255), 2)
-    cv2.putText(vis, "B: re-learn BG | Q: quit", (12, vis.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (220, 220, 220), 1)
+    if awaiting_bg_reset_confirm:
+        footer = "MAINTENANCE: press Y to confirm BG reset, any other key to cancel"
+    elif allow_bg_reset:
+        footer = "B+Y: re-learn BG (maintenance) | Q: quit"
+    else:
+        footer = "Q: quit"
+    cv2.putText(vis, footer, (12, vis.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (220, 220, 220), 1)
     return np.hstack([vis, _colorize_depth(depth_m)])
 
 
@@ -105,10 +119,26 @@ def run_guard(
     recovery_frames: int = 5,
     max_camera_retries: int = 3,
     camera_retry_delay_s: float = 0.05,
+    allow_placeholder: bool = False,
+    allow_bg_reset: bool = False,
 ) -> int:
     """Run Guard mode over any DepthSource; returns number of alarms triggered."""
     cfg = _sync_intrinsics(cfg, source)
+    if config.is_placeholder(cfg) and not allow_placeholder:
+        print(
+            "SYSTEM STATE -> CALIBRATION_REQUIRED (placeholder intrinsics/world; pass --allow-placeholder for dev runs)",
+            file=sys.stderr,
+        )
+        return 0
     bg_model = BackgroundModel.load(bg_path) if bg_path.exists() else None
+    if bg_model is not None:
+        expected_shape = (cfg.intrinsics.height, cfg.intrinsics.width)
+        if bg_model.median.shape != expected_shape or bg_model.std.shape != expected_shape:
+            print(
+                f"SYSTEM STATE -> FAULT (background shape {bg_model.median.shape}/{bg_model.std.shape} does not match intrinsics {expected_shape})",
+                file=sys.stderr,
+            )
+            return 0
     guard = Guard(cfg, bg_model=bg_model, learn_frames=learn_frames, recovery_frames=recovery_frames)
     logger = event_logger if event_logger is not None else EventLogger(events_dir=events_dir)
     owns_controller = alarm_controller is None
@@ -124,6 +154,7 @@ def run_guard(
     last_ts = None
     camera_failures = 0
     fault_alarm_active = False
+    awaiting_bg_reset_confirm = False
     last_system_state: SystemState | None = None
 
     def _report_system_state(state: SystemState, reason: str | None = None) -> None:
@@ -193,14 +224,35 @@ def run_guard(
             except Exception as err:
                 print(f"ERROR: event logging failed (alarm not suppressed): {err}", file=sys.stderr)
             if display:
-                panel = _draw_guard_hud(frame.color, frame.depth_m, cfg, res)
+                panel = _draw_guard_hud(
+                    frame.color,
+                    frame.depth_m,
+                    cfg,
+                    res,
+                    allow_bg_reset=allow_bg_reset,
+                    awaiting_bg_reset_confirm=awaiting_bg_reset_confirm,
+                )
                 cv2.imshow(WINDOW_NAME, panel)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), 27):
                     break
-                if key == ord("b"):
-                    guard.reset_background()
-                    alarm_controller.clear()
+                if awaiting_bg_reset_confirm and key != 255:
+                    awaiting_bg_reset_confirm = False
+                    if key == ord("y"):
+                        guard.reset_background()
+                        alarm_controller.clear()
+                        print("MAINTENANCE AUDIT: background reset confirmed by operator", file=sys.stderr)
+                    else:
+                        print("MAINTENANCE: background reset cancelled", file=sys.stderr)
+                elif key == ord("b"):
+                    if not allow_bg_reset:
+                        print(
+                            "WARNING: background reset blocked (requires maintenance mode --allow-bg-reset)",
+                            file=sys.stderr,
+                        )
+                    else:
+                        awaiting_bg_reset_confirm = True
+                        print("MAINTENANCE: press 'y' to confirm background reset, any other key to cancel", file=sys.stderr)
     finally:
         if owns_controller:
             alarm_controller.close()
@@ -344,6 +396,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-display", action="store_true", help="run headlessly without OpenCV windows")
     parser.add_argument("--no-beep", action="store_true", help="disable audible alarm beep")
     parser.add_argument("--realtime", action="store_true", help="play back recordings in real time")
+    parser.add_argument("--allow-placeholder", action="store_true", help="allow monitoring with placeholder calibration (dev only)")
+    parser.add_argument("--allow-bg-reset", action="store_true", help="enable maintenance 'b'+'y' background reset hotkey")
     args = parser.parse_args(argv)
 
     print(f"Exhibit Guard {__version__} | OpenCV {cv2.__version__}, NumPy {np.__version__}")
@@ -382,6 +436,8 @@ def main(argv: list[str] | None = None) -> int:
                 display=not args.no_display,
                 beep=not args.no_beep,
                 max_frames=args.max_frames,
+                allow_placeholder=args.allow_placeholder,
+                allow_bg_reset=args.allow_bg_reset,
             )
             print(f"Guard finished: {alarms} alarm(s) triggered.")
     finally:
