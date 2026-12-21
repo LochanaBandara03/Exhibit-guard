@@ -141,11 +141,19 @@ def test_realsense_without_sdk_gives_clear_error(monkeypatch):
         RealSenseSource()
 
 
-def _fake_realsense(devices, depth_scale=0.001):
+def _fake_realsense(devices, depth_scale=0.001, width=64, height=48, serial="SN12345", skew_ms=0.0, frozen=False):
     rs = types.SimpleNamespace()
     rs.stream = types.SimpleNamespace(depth="depth", color="color")
     rs.format = types.SimpleNamespace(z16="z16", bgr8="bgr8")
+    rs.camera_info = types.SimpleNamespace(serial_number="serial")
+    rs.option = types.SimpleNamespace(
+        emitter_enabled="emitter_enabled",
+        laser_power="laser_power",
+        enable_auto_exposure="enable_auto_exposure",
+        exposure="exposure",
+    )
     rs.log = []
+    rs.frame_counter = 0
 
     class Context:
         def query_devices(self):
@@ -155,16 +163,40 @@ def _fake_realsense(devices, depth_scale=0.001):
         def enable_stream(self, *args):
             rs.log.append(("enable", args))
 
+        def enable_device(self, s):
+            rs.log.append(("device", s))
+
     class Intr:
-        fx, fy, ppx, ppy, width, height = 612.0, 611.0, 319.5, 239.5, 64, 48
+        fx, fy, ppx, ppy = 612.0, 611.0, 319.5, 239.5
+        coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
+
+    Intr.width = width
+    Intr.height = height
 
     class ColorProfile:
         def get_intrinsics(self):
             return Intr()
 
+    class Sensor:
+        def get_depth_scale(self):
+            return depth_scale
+
+        def supports(self, opt):
+            return opt == "emitter_enabled"
+
+        def get_option(self, opt):
+            return 1.0
+
+    class Device:
+        def first_depth_sensor(self):
+            return Sensor()
+
+        def get_info(self, key):
+            return serial
+
     class Profile:
         def get_device(self):
-            return types.SimpleNamespace(first_depth_sensor=lambda: types.SimpleNamespace(get_depth_scale=lambda: depth_scale))
+            return Device()
 
         def get_stream(self, kind):
             rs.log.append(("stream", kind))
@@ -174,18 +206,31 @@ def _fake_realsense(devices, depth_scale=0.001):
         def start(self, cfg):
             return Profile()
 
-        def wait_for_frames(self):
-            return "frameset"
+        def wait_for_frames(self, timeout_ms=5000):
+            rs.frame_counter += 1
+            return ("frameset", rs.frame_counter)
 
         def stop(self):
             rs.log.append(("stop",))
 
     class Aligned:
+        def __init__(self, idx):
+            self._idx = idx
+
         def get_depth_frame(self):
-            return types.SimpleNamespace(get_data=lambda: np.full((48, 64), 2000, dtype=np.uint16))
+            val = 2000 if frozen else 2000 + self._idx
+            return types.SimpleNamespace(
+                get_data=lambda: np.full((height, width), val, dtype=np.uint16),
+                get_timestamp=lambda: 1500.0 + skew_ms,
+                get_frame_number=lambda: self._idx,
+            )
 
         def get_color_frame(self):
-            return types.SimpleNamespace(get_data=lambda: np.full((48, 64, 3), 7, dtype=np.uint8))
+            return types.SimpleNamespace(
+                get_data=lambda: np.full((height, width, 3), 7, dtype=np.uint8),
+                get_timestamp=lambda: 1500.0,
+                get_frame_number=lambda: self._idx,
+            )
 
         def get_timestamp(self):
             return 1500.0
@@ -195,8 +240,8 @@ def _fake_realsense(devices, depth_scale=0.001):
             rs.log.append(("align", kind))
 
         def process(self, frameset):
-            assert frameset == "frameset"
-            return Aligned()
+            assert frameset[0] == "frameset"
+            return Aligned(frameset[1])
 
     rs.context = Context
     rs.config = Config
@@ -206,14 +251,27 @@ def _fake_realsense(devices, depth_scale=0.001):
 
 
 def test_realsense_wiring_uses_factory_intrinsics_depth_scale_and_alignment(monkeypatch):
-    fake = _fake_realsense(devices=1, depth_scale=0.0005)
+    fake = _fake_realsense(devices=1, depth_scale=0.0005, width=64, height=48, serial="SN99")
     monkeypatch.setitem(sys.modules, "pyrealsense2", fake)
-    src = RealSenseSource()
-    assert src.intrinsics == Intrinsics(fx=612.0, fy=611.0, cx=319.5, cy=239.5, width=64, height=48, source="factory")
+    src = RealSenseSource(width=64, height=48)
+    assert src.intrinsics == Intrinsics(
+        fx=612.0,
+        fy=611.0,
+        cx=319.5,
+        cy=239.5,
+        width=64,
+        height=48,
+        source="factory",
+        dist=(0.0, 0.0, 0.0, 0.0, 0.0),
+        device_serial="SN99",
+    )
     assert ("align", "color") in fake.log
     frame = src.read()
-    np.testing.assert_allclose(frame.depth_m, 2000 * 0.0005)
+    # 15 warmup frames + 1 read frame -> counter is 16 -> depth value is 2016.
+    np.testing.assert_allclose(frame.depth_m, 2016 * 0.0005)
     assert frame.color.shape == (48, 64, 3) and frame.timestamp == pytest.approx(1.5)
+    assert frame.device_serial == "SN99"
+    assert frame.color_frame_number == frame.depth_frame_number
     src.close()
     assert ("stop",) in fake.log
     assert isinstance(src, DepthSource)
@@ -226,14 +284,73 @@ def test_realsense_with_no_device_gives_clear_error(monkeypatch):
 
 
 def test_realsense_timeout_raises_camera_error(monkeypatch):
-    fake = _fake_realsense(devices=1)
+    fake = _fake_realsense(devices=1, width=64, height=48)
     monkeypatch.setitem(sys.modules, "pyrealsense2", fake)
-    src = RealSenseSource(warmup_frames=0)
+    src = RealSenseSource(width=64, height=48, warmup_frames=0)
 
-    def boom():
+    def boom(timeout_ms=5000):
         raise RuntimeError("Frame didn't arrive within 5000")
 
     src._pipeline.wait_for_frames = boom
     with pytest.raises(CameraError, match="RealSense frame timeout"):
         src.read()
     src.close()
+
+
+def test_realsense_rejects_sync_skew_and_frozen_depth(monkeypatch):
+    skewed = _fake_realsense(devices=1, width=64, height=48, skew_ms=100.0)
+    monkeypatch.setitem(sys.modules, "pyrealsense2", skewed)
+    src = RealSenseSource(width=64, height=48, warmup_frames=0, max_sync_skew_ms=33.0)
+    with pytest.raises(CameraError, match="sync skew"):
+        src.read()
+    src.close()
+
+    frozen = _fake_realsense(devices=1, width=64, height=48, frozen=True)
+    monkeypatch.setitem(sys.modules, "pyrealsense2", frozen)
+    src2 = RealSenseSource(width=64, height=48, warmup_frames=0)
+    src2.read()
+    with pytest.raises(CameraError, match="frozen"):
+        src2.read()
+    src2.close()
+
+
+def test_playback_uses_meta_depth_scale_m(tmp_path):
+    import yaml
+
+    rec = tmp_path / "rec_scale"
+    intr = Intrinsics(fx=610.0, fy=610.0, cx=32.0, cy=24.0, width=64, height=48, source="factory")
+    writer = RecordingWriter(rec, intr, fps=10.0, origin="test")
+    writer.write(Frame(np.zeros((48, 64, 3), dtype=np.uint8), np.full((48, 64), 2.0, dtype=np.float64), 0.0))
+    writer.close()
+
+    meta_path = rec / "meta.yaml"
+    meta = yaml.safe_load(meta_path.read_text(encoding="utf-8"))
+    meta["depth_scale_m"] = 0.0005
+    meta_path.write_text(yaml.safe_dump(meta, sort_keys=False), encoding="utf-8")
+
+    src = PlaybackSource(rec)
+    frame = src.read()
+    # Raw stored value is 2000; with depth_scale_m=0.0005 it must decode to 1.0 m.
+    np.testing.assert_allclose(frame.depth_m, 1.0)
+    src.close()
+
+
+def test_check_rgb_quality_flags_dark_overexposed_and_flat():
+    from exhibit_guard.sources import check_rgb_quality
+
+    dark = np.zeros((48, 64, 3), dtype=np.uint8)
+    ok, reason = check_rgb_quality(dark)
+    assert not ok and "dark" in (reason or "")
+
+    bright = np.full((48, 64, 3), 255, dtype=np.uint8)
+    ok, reason = check_rgb_quality(bright)
+    assert not ok and "overexposed" in (reason or "")
+
+    flat = np.full((48, 64, 3), 120, dtype=np.uint8)
+    ok, reason = check_rgb_quality(flat)
+    assert not ok and "contrast" in (reason or "")
+
+    rng = np.random.default_rng(0)
+    textured = rng.integers(20, 230, size=(48, 64, 3), dtype=np.uint8)
+    ok, reason = check_rgb_quality(textured)
+    assert ok and reason is None

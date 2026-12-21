@@ -13,7 +13,7 @@ from exhibit_guard import __version__, calibration, config, geometry, synthetic
 from exhibit_guard.alarm import AlarmController, AlarmState, AudibleOutput, VisualAlertOutput
 from exhibit_guard.detection import BackgroundModel, Guard, GuardResult, clean_depth, monitored_box
 from exhibit_guard.logger import DEFAULT_EVENTS_DIR, EventLogger
-from exhibit_guard.sources import CameraError, EndOfSource, PlaybackSource, RealSenseSource
+from exhibit_guard.sources import CameraError, EndOfSource, PlaybackSource, RealSenseSource, check_rgb_quality
 from exhibit_guard.state import SystemState
 
 WINDOW_NAME = "Exhibit Guard"
@@ -121,6 +121,7 @@ def run_guard(
     camera_retry_delay_s: float = 0.05,
     allow_placeholder: bool = False,
     allow_bg_reset: bool = False,
+    check_rgb: bool = False,
 ) -> int:
     """Run Guard mode over any DepthSource; returns number of alarms triggered."""
     cfg = _sync_intrinsics(cfg, source)
@@ -211,6 +212,11 @@ def run_guard(
             frames += 1
             last_ts = frame.timestamp
             res = guard.process(frame)
+            if check_rgb:
+                rgb_ok, rgb_reason = check_rgb_quality(frame.color)
+                if not rgb_ok:
+                    guard.system_state.transition(SystemState.DEGRADED, rgb_reason)
+                    _report_system_state(SystemState.DEGRADED, rgb_reason)
             _report_system_state(res.system_state, guard.system_state.reason)
             if res.triggered:
                 alarms += 1
@@ -326,7 +332,13 @@ def run_setup(
             step = 0.02
 
             if key == ord("c"):
-                T = calibration.marker_pose(frame.color, cfg.intrinsics.matrix(), marker_size_m, marker_id=marker_id)
+                T = calibration.marker_pose(
+                    frame.color,
+                    cfg.intrinsics.matrix(),
+                    marker_size_m,
+                    marker_id=marker_id,
+                    dist=cfg.intrinsics.dist,
+                )
                 if T is None:
                     status_msg = "Marker not found; check lighting and marker size"
                 else:
@@ -438,6 +450,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_frames=args.max_frames,
                 allow_placeholder=args.allow_placeholder,
                 allow_bg_reset=args.allow_bg_reset,
+                check_rgb=(args.source == "realsense"),
             )
             print(f"Guard finished: {alarms} alarm(s) triggered.")
     finally:
