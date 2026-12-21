@@ -24,8 +24,16 @@ def _gray(image):
     return image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
 
 
-def marker_pose(image_bgr, K, marker_size_m, marker_id=None, dictionary=DEFAULT_DICTIONARY):
-    """Return T_world_cam with the world origin at the marker centre and Z up, or None if not found."""
+def marker_pose(
+    image_bgr,
+    K,
+    marker_size_m,
+    marker_id=None,
+    dictionary=DEFAULT_DICTIONARY,
+    dist=None,
+    max_reproj_error_px: float = 3.0,
+):
+    """Return T_world_cam with the world origin at the marker centre and Z up, or None if not found/ambiguous."""
     params = cv2.aruco.DetectorParameters()
     params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
     detector = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(dictionary), params)
@@ -35,10 +43,18 @@ def marker_pose(image_bgr, K, marker_size_m, marker_id=None, dictionary=DEFAULT_
     matches = [c for c, i in zip(corners, ids.ravel(), strict=True) if marker_id is None or i == marker_id]
     if not matches:
         return None
+    if marker_id is None and len(matches) > 1:
+        return None
     half = marker_size_m / 2.0
     obj = np.array([[-half, half, 0.0], [half, half, 0.0], [half, -half, 0.0], [-half, -half, 0.0]])
-    ok, rvec, tvec = cv2.solvePnP(obj, matches[0].reshape(4, 2), K, None, flags=cv2.SOLVEPNP_IPPE_SQUARE)
+    img_pts = matches[0].reshape(4, 2).astype(np.float64)
+    dist_arr = None if dist is None or len(dist) == 0 else np.asarray(dist, dtype=np.float64)
+    ok, rvec, tvec = cv2.solvePnP(obj, img_pts, K, dist_arr, flags=cv2.SOLVEPNP_IPPE_SQUARE)
     if not ok:
+        return None
+    projected, _ = cv2.projectPoints(obj, rvec, tvec, K, dist_arr)
+    reproj_err = float(np.mean(np.linalg.norm(projected.reshape(4, 2) - img_pts, axis=1)))
+    if not np.isfinite(reproj_err) or reproj_err > max_reproj_error_px:
         return None
     R = cv2.Rodrigues(rvec)[0]
     return geometry.invert_transform(geometry.make_transform(R, tvec.ravel()))

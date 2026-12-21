@@ -103,3 +103,13 @@ def test_chessboard_calibration_needs_several_detectable_views():
     blank = np.full((H, W, 3), 128, np.uint8)
     with pytest.raises(ValueError, match="at least 3"):
         calibration.calibrate_chessboard([blank, blank], 9, 6, 0.025)
+
+
+def test_marker_pose_rejects_ambiguous_multiple_markers_when_id_is_none():
+    R = _rotation([np.pi, 0.0, 0.0]) @ _rotation([0.2, 0.0, 0.0])
+    img1 = _render_marker(geometry.make_transform(R, np.array([-0.14, 0.0, 0.7])))
+    img2 = _render_marker(geometry.make_transform(R, np.array([0.14, 0.0, 0.7])))
+    combined = np.full((H, W, 3), 128, np.uint8)
+    combined[:, : W // 2] = cv2.cvtColor(img1[:, : W // 2], cv2.COLOR_GRAY2BGR)
+    combined[:, W // 2 :] = cv2.cvtColor(img2[:, W // 2 :], cv2.COLOR_GRAY2BGR)
+    assert calibration.marker_pose(combined, K_TRUE, MARKER_SIZE, marker_id=None) is None

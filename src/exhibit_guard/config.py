@@ -26,6 +26,8 @@ class Intrinsics:
     width: int
     height: int
     source: str
+    dist: tuple[float, ...] = ()
+    device_serial: str | None = None
 
     def matrix(self):
         return np.array([[self.fx, 0.0, self.cx], [0.0, self.fy, self.cy], [0.0, 0.0, 1.0]])
@@ -114,6 +116,18 @@ def _from_dict(data):
     world = _section(data, "world")
     box = _section(data, "box")
     det = _section(data, "detection")
+    dist_raw = intr.get("dist")
+    if dist_raw is None:
+        dist_tuple: tuple[float, ...] = ()
+    elif isinstance(dist_raw, (list, tuple)):
+        try:
+            dist_tuple = tuple(float(v) for v in dist_raw)
+        except (TypeError, ValueError) as err:
+            raise ConfigError(f"'intrinsics.dist' has invalid values: {dist_raw!r}") from err
+    else:
+        raise ConfigError("'intrinsics.dist' must be a list of numbers")
+    serial_raw = intr.get("device_serial")
+    device_serial = None if serial_raw is None else str(serial_raw)
     cfg = Config(
         intrinsics=Intrinsics(
             fx=_field(intr, "fx", "intrinsics", float),
@@ -123,6 +137,8 @@ def _from_dict(data):
             width=_field(intr, "width", "intrinsics", int),
             height=_field(intr, "height", "intrinsics", int),
             source=_field(intr, "source", "intrinsics", str),
+            dist=dist_tuple,
+            device_serial=device_serial,
         ),
         world=World(
             T_world_cam=_matrix4(world, "T_world_cam", "world"),
@@ -154,6 +170,8 @@ def validate(cfg):
         raise ConfigError("'intrinsics' values must be finite")
     if i.fx <= 0 or i.fy <= 0 or i.width <= 0 or i.height <= 0:
         raise ConfigError("'intrinsics' focal lengths and image size must be positive")
+    if i.dist and not np.all(np.isfinite(i.dist)):
+        raise ConfigError("'intrinsics.dist' values must be finite")
     _validate_rigid_transform(np.array(cfg.world.T_world_cam, dtype=float), "world.T_world_cam")
     if not np.all(np.isfinite([*cfg.box.centre, *cfg.box.size, cfg.box.yaw])):
         raise ConfigError("'box' values must be finite")
