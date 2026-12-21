@@ -9,7 +9,7 @@ import numpy as np
 
 from exhibit_guard import geometry
 from exhibit_guard.config import Config
-from exhibit_guard.detection import GuardResult
+from exhibit_guard.detection import GuardResult, monitored_box
 from exhibit_guard.sources import Frame, m_to_mm
 
 DEFAULT_EVENTS_DIR = Path(__file__).resolve().parents[2] / "events"
@@ -90,7 +90,7 @@ class EventLogger:
 
     def _save_frames(self, event_id: int, frame: Frame, cfg: Config) -> None:
         overlay = frame.color.copy()
-        box = geometry.Box(centre=cfg.box.centre, size=cfg.box.size, yaw=cfg.box.yaw)
+        box = monitored_box(cfg)
         geometry.draw_box_wireframe(
             overlay,
             box,
