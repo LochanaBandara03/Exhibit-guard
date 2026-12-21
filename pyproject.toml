@@ -24,6 +24,7 @@ dev = [
 
 [project.scripts]
 exhibit-guard = "exhibit_guard.app:main"
+exhibit-guard-web = "exhibit_guard.web:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -1104,7 +1104,10 @@
 
     document.getElementById("pinCancel").addEventListener("click", () => dialog.close());
 
+    const isLiveBackend = location.protocol.startsWith("http");
+
     document.getElementById("pinSubmit").addEventListener("click", () => {
+      if (isLiveBackend) return;
       if (state.locked) {
         pinError.textContent = "Locked. Restart session to reset lockout.";
         addAudit("auth_denied", "Attempt while locked");
@@ -1132,6 +1135,7 @@
     });
 
     document.getElementById("resetBgBtn").addEventListener("click", () => {
+      if (isLiveBackend) return;
       addAudit("background_reset", "Operator confirmed background reset");
       setSystemState("STARTING", "re-learning background");
       setTimeout(() => setSystemState("MONITORING", "background ready"), 850);
@@ -1143,6 +1147,7 @@
     });
 
     document.getElementById("lockBtn").addEventListener("click", () => {
+      if (isLiveBackend) return;
       state.authUnlocked = false;
       maintBar.classList.remove("open");
       document.getElementById("authBtn").textContent = "Unlock maintenance";
@@ -1156,6 +1161,136 @@
     renderEvents();
     renderAudit();
     drawScene();
+
+    /* Live Python backend auto-connect when served over HTTP (exhibit-guard-web) */
+    if (isLiveBackend) {
+      const stage = document.querySelector(".canvas-stage");
+      const liveImg = document.createElement("img");
+      liveImg.alt = "Live camera stream from Exhibit Guard backend";
+      liveImg.style.cssText = "width:100%;height:100%;object-fit:contain;display:block;";
+      canvas.style.display = "none";
+      stage.insertBefore(liveImg, canvas);
+
+      const simBar = document.querySelector(".sim-group[aria-label='Simulate system condition']");
+      if (simBar) {
+        simBar.innerHTML = '<span class="sim-label">Connected to live Python backend</span>';
+      }
+      document.getElementById("relocConfirmBtn")?.remove();
+
+      let currentLiveMode = state.viewMode;
+      document.querySelectorAll("[data-mode]").forEach(btn => {
+        btn.addEventListener("click", () => { currentLiveMode = btn.dataset.mode; });
+      });
+
+      function refreshFrame() {
+        const next = new Image();
+        next.onload = () => {
+          liveImg.src = next.src;
+          setTimeout(refreshFrame, 120);
+        };
+        next.onerror = () => setTimeout(refreshFrame, 500);
+        next.src = `/api/frame?mode=${encodeURIComponent(currentLiveMode)}&t=${Date.now()}`;
+      }
+
+      async function pollStatus() {
+        try {
+          const r = await fetch("/api/status", { cache: "no-store" });
+          if (!r.ok) return;
+          const s = await r.json();
+          setSystemState(s.system_state, s.error || "");
+          document.getElementById("camBadge").textContent = s.error ? "Fault" : "Connected";
+          document.getElementById("camBadge").className = s.error ? "status-tag fault" : "status-tag ok";
+          document.getElementById("skewVal").textContent = s.skew_ms != null ? `${s.skew_ms.toFixed(1)} ms` : "—";
+          document.getElementById("validVal").textContent = s.valid_depth_pct != null ? `${s.valid_depth_pct.toFixed(1)}%` : "—";
+          document.getElementById("cmdStatus").innerHTML = s.alarm.requested
+            ? '<span class="status-tag alarm">Requested</span>'
+            : '<span class="status-tag ok">Idle</span>';
+          document.getElementById("ackStatus").innerHTML = s.alarm.fault
+            ? '<span class="status-tag fault">Fault</span>'
+            : s.alarm.acknowledged
+              ? '<span class="status-tag ok">Acknowledged</span>'
+              : '<span class="status-tag ok">Ready</span>';
+          document.getElementById("poseStatus").textContent = s.device_serial;
+          document.getElementById("stageNote").textContent = s.error || "Live stream active — click frame to test 3-D ray-picking";
+
+          state.authUnlocked = s.auth.unlocked;
+          state.locked = s.auth.locked;
+          maintBar.classList.toggle("open", s.auth.unlocked);
+          const authBtn = document.getElementById("authBtn");
+          authBtn.textContent = s.auth.unlocked ? "Maintenance unlocked" : "Unlock maintenance";
+          authBtn.disabled = s.auth.unlocked;
+
+          state.events = (s.events || []).map(ev => ({
+            id: Number(ev.id || 0),
+            status: ev.status || "OPEN",
+            start: (ev.wall_utc || "").slice(11, 19) || ev.start_s || "—",
+            duration: ev.duration_s ? `${ev.duration_s} s` : "active",
+            area: ev.area_cm2 ? `${ev.area_cm2} cm²` : "—",
+            capture: ev.capture_ok === "True" ? "Raw + overlay + depth" : "Capture fault"
+          }));
+          renderEvents();
+
+          state.audit = (s.audit || []).map(a => ({
+            time: (a.wall_utc || "").slice(11, 19),
+            type: a.event_type || "event",
+            text: a.message || ""
+          }));
+          renderAudit();
+        } catch (_) {}
+      }
+
+      liveImg.addEventListener("click", async e => {
+        const rect = liveImg.getBoundingClientRect();
+        const x = (e.clientX - rect.left) / rect.width;
+        const y = (e.clientY - rect.top) / rect.height;
+        const rx = currentLiveMode === "split" ? (x < 0.5 ? x * 2 : (x - 0.5) * 2) : x;
+        const r = await fetch("/api/pick", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rx, ry: y })
+        });
+        const res = await r.json();
+        const readout = document.getElementById("pickReadout");
+        if (res.valid) {
+          readout.textContent = `Ray-pick: (${res.point_world.join(", ")}) m`;
+          readout.style.color = "var(--ok)";
+        } else {
+          readout.textContent = `Ray-pick: ${res.reason || "invalid"}`;
+          readout.style.color = "var(--warn)";
+        }
+      });
+
+      document.getElementById("pinSubmit").onclick = async () => {
+        const r = await fetch("/api/auth", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin: pinInput.value })
+        });
+        const res = await r.json();
+        if (res.ok) {
+          dialog.close();
+          pollStatus();
+        } else {
+          pinError.textContent = res.locked
+            ? "Locked after repeated failed attempts."
+            : `Invalid PIN (${res.failed_attempts}/${res.max_attempts}).`;
+        }
+      };
+
+      document.getElementById("resetBgBtn").onclick = async () => {
+        await fetch("/api/reset-bg", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        pollStatus();
+      };
+
+      document.getElementById("lockBtn").onclick = async () => {
+        await fetch("/api/lock", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        pollStatus();
+      };
+
+      refreshFrame();
+      pollStatus();
+      setInterval(pollStatus, 500);
+    }
   </script>
 </body>
 </html>
