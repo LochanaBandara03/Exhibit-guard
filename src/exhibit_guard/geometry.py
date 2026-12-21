@@ -6,7 +6,10 @@ Frame convention (the only place it is stated; functions refer to it here):
   Depth is the Z value in this frame.
 - World frame: origin at the ArUco marker on the plinth, X and Y lie in the
   plinth plane, Z up (away from the plinth).
+- Exhibit frame: attached to the protected exhibit/plinth anchor; the protected
+  volume is defined in this frame when dynamic tracking is enabled (P3.1).
 - T_world_cam maps camera-frame points into the world frame.
+- T_world_exhibit maps exhibit-frame points into the world frame.
 """
 
 from dataclasses import dataclass
@@ -112,6 +115,49 @@ class Box:
         local = (np.asarray(points_world, dtype=float) - np.asarray(self.centre, dtype=float)) @ self.rotation()
         half = np.asarray(self.size, dtype=float) / 2.0
         return np.all(np.abs(local) <= half + _BOX_EPS, axis=-1)
+
+
+@dataclass(frozen=True)
+class CoordinateFrames:
+    """Explicit three-frame model separating Camera, Scene/World, and Exhibit frames (REQ-MOV-03)."""
+
+    T_world_cam: np.ndarray
+    T_world_exhibit: np.ndarray
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "T_world_cam", np.asarray(self.T_world_cam, dtype=float))
+        object.__setattr__(self, "T_world_exhibit", np.asarray(self.T_world_exhibit, dtype=float))
+
+    @classmethod
+    def static(cls, T_world_cam: np.ndarray) -> "CoordinateFrames":
+        """Create frames for a static exhibit anchored at the world origin."""
+        return cls(T_world_cam=np.asarray(T_world_cam, dtype=float), T_world_exhibit=np.eye(4, dtype=float))
+
+    @property
+    def T_exhibit_world(self) -> np.ndarray:
+        return invert_transform(self.T_world_exhibit)
+
+    @property
+    def T_exhibit_cam(self) -> np.ndarray:
+        return compose_transforms(self.T_exhibit_world, self.T_world_cam)
+
+    def cam_to_exhibit(self, points_cam) -> np.ndarray:
+        return apply_transform(self.T_exhibit_cam, points_cam)
+
+    def world_to_exhibit(self, points_world) -> np.ndarray:
+        return apply_transform(self.T_exhibit_world, points_world)
+
+    def exhibit_to_world(self, points_exhibit) -> np.ndarray:
+        return apply_transform(self.T_world_exhibit, points_exhibit)
+
+    def contains_cam_points(self, box_exhibit: Box, points_cam) -> np.ndarray:
+        """Transform camera-frame observations into the exhibit frame before containment testing."""
+        return box_exhibit.contains(self.cam_to_exhibit(points_cam))
+
+    def project_exhibit_box(self, box_exhibit: Box, K: np.ndarray) -> np.ndarray:
+        """Project exhibit-frame box corners through world frame into camera pixels."""
+        corners_world = self.exhibit_to_world(box_exhibit.corners())
+        return project_points(corners_world, self.T_world_cam, K)
 
 
 def draw_box_wireframe(image, box, T_world_cam, K, color=(0, 255, 0), thickness=2):

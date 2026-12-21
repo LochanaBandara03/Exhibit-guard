@@ -95,3 +95,34 @@ def test_box_size_bounds_enforced(tmp_path):
     )
     with pytest.raises(config.ConfigError, match="box.size"):
         config.validate(too_large)
+
+
+def test_optional_exhibit_transform_round_trip_and_validation(tmp_path):
+    base = config.load(config.DEFAULT_PATH)
+    ex = config.Exhibit(
+        T_world_exhibit=(
+            (1.0, 0.0, 0.0, 0.5),
+            (0.0, 1.0, 0.0, -0.2),
+            (0.0, 0.0, 1.0, 0.0),
+            (0.0, 0.0, 0.0, 1.0),
+        ),
+        source="marker",
+        marker_id=12,
+    )
+    cfg = config.Config(base.intrinsics, base.world, base.box, base.detection, exhibit=ex)
+    path = tmp_path / "cfg_exhibit.yaml"
+    config.save(cfg, path)
+    loaded = config.load(path)
+    assert loaded.exhibit == ex
+
+    bad_ex = config.Exhibit(
+        T_world_exhibit=(
+            (-1.0, 0.0, 0.0, 0.0),
+            (0.0, 1.0, 0.0, 0.0),
+            (0.0, 0.0, 1.0, 0.0),
+            (0.0, 0.0, 0.0, 1.0),
+        ),
+        source="marker",
+    )
+    with pytest.raises(config.ConfigError, match="determinant"):
+        config.validate(config.Config(base.intrinsics, base.world, base.box, base.detection, exhibit=bad_ex))
