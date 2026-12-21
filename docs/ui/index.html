@@ -1,0 +1,1161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Exhibit Guard — Gallery Monitoring Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --gallery: #f0efea;
+      --surface: #ffffff;
+      --subtle: #f7f6f2;
+      --ink: #1b2430;
+      --muted: #5a6676;
+      --rule: #d6d8dc;
+      --volume: #2457a6;
+      --ok: #1e6b52;
+      --ok-bg: #e8f3ee;
+      --warn: #9a5b00;
+      --warn-bg: #fbf2e1;
+      --alarm: #b42318;
+      --alarm-bg: #fbeae8;
+      --fault: #6b21a8;
+      --fault-bg: #f3eafa;
+      --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --radius: 6px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--gallery);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input {
+      font: inherit;
+      color: inherit;
+    }
+
+    button:focus-visible, input:focus-visible {
+      outline: 2px solid var(--volume);
+      outline-offset: 2px;
+    }
+
+    .app {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 20px 24px 40px;
+      display: grid;
+      gap: 20px;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-context {
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .state-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 500;
+      border: 1px solid transparent;
+      transition: background 180ms ease, color 180ms ease, border-color 180ms ease;
+    }
+
+    .state-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .state-pill.ok { background: var(--ok-bg); color: var(--ok); border-color: #b7decb; }
+    .state-pill.warn { background: var(--warn-bg); color: var(--warn); border-color: #ebd09d; }
+    .state-pill.alarm { background: var(--alarm-bg); color: var(--alarm); border-color: #ebb6b1; }
+    .state-pill.fault { background: var(--fault-bg); color: var(--fault); border-color: #d7b8f0; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 14px;
+      border-radius: var(--radius);
+      border: 1px solid var(--rule);
+      background: var(--surface);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--subtle);
+      border-color: #b9bec7;
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn.primary {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #fff;
+    }
+
+    .btn.primary:hover:not(:disabled) {
+      background: #2b3849;
+    }
+
+    .btn.active {
+      background: var(--volume);
+      border-color: var(--volume);
+      color: #fff;
+    }
+
+    .btn.danger {
+      color: var(--alarm);
+      border-color: #e4b5b0;
+    }
+
+    .btn.danger:hover:not(:disabled) {
+      background: var(--alarm-bg);
+    }
+
+    /* Main workspace */
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1.75fr) minmax(300px, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--rule);
+      flex-wrap: wrap;
+    }
+
+    .panel-head h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .segmented {
+      display: inline-flex;
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      overflow: hidden;
+      background: var(--subtle);
+    }
+
+    .segmented button {
+      border: 0;
+      background: transparent;
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
+      cursor: pointer;
+    }
+
+    .segmented button + button {
+      border-left: 1px solid var(--rule);
+    }
+
+    .segmented button.active {
+      background: var(--surface);
+      color: var(--ink);
+    }
+
+    /* Viewport */
+    .viewport-wrap {
+      padding: 16px;
+      display: grid;
+      gap: 12px;
+    }
+
+    .canvas-stage {
+      position: relative;
+      border-radius: 4px;
+      overflow: hidden;
+      border: 1px solid var(--rule);
+      background: #1d242c;
+      aspect-ratio: 16 / 9;
+      cursor: crosshair;
+    }
+
+    canvas#feed {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .stage-overlay-note {
+      position: absolute;
+      left: 12px;
+      bottom: 12px;
+      padding: 5px 10px;
+      border-radius: 4px;
+      background: rgba(27, 36, 48, 0.78);
+      color: #f4f5f7;
+      font-size: 12px;
+      pointer-events: none;
+    }
+
+    .controls-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .sim-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .sim-label {
+      font-size: 12px;
+      color: var(--muted);
+      margin-right: 4px;
+    }
+
+    .pick-readout {
+      font-size: 12px;
+      color: var(--muted);
+      font-family: var(--font-mono);
+    }
+
+    /* Side inspector */
+    .inspector {
+      display: grid;
+      gap: 16px;
+    }
+
+    .section-body {
+      padding: 14px 16px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .kv-list {
+      display: grid;
+      gap: 7px;
+      margin: 0;
+    }
+
+    .kv {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      font-size: 13px;
+      border-bottom: 1px solid #eceef0;
+      padding-bottom: 6px;
+    }
+
+    .kv:last-child {
+      border-bottom: 0;
+      padding-bottom: 0;
+    }
+
+    .kv dt {
+      color: var(--muted);
+      margin: 0;
+    }
+
+    .kv dd {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .status-tag {
+      font-family: var(--font-sans);
+      font-weight: 500;
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 4px;
+    }
+
+    .status-tag.ok { background: var(--ok-bg); color: var(--ok); }
+    .status-tag.warn { background: var(--warn-bg); color: var(--warn); }
+    .status-tag.alarm { background: var(--alarm-bg); color: var(--alarm); }
+    .status-tag.fault { background: var(--fault-bg); color: var(--fault); }
+
+    .state-strip {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .state-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      padding: 4px 8px;
+      border-radius: 4px;
+      border: 1px solid transparent;
+    }
+
+    .state-item.current {
+      color: var(--ink);
+      font-weight: 600;
+      border-color: var(--rule);
+      background: var(--subtle);
+    }
+
+    .state-item .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #c5cad2;
+      flex: none;
+    }
+
+    .state-item.current.ok .dot { background: var(--ok); }
+    .state-item.current.warn .dot { background: var(--warn); }
+    .state-item.current.alarm .dot { background: var(--alarm); }
+    .state-item.current.fault .dot { background: var(--fault); }
+
+    /* Bottom logs */
+    .logs-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+      gap: 20px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    th {
+      text-align: left;
+      font-weight: 500;
+      color: var(--muted);
+      font-size: 12px;
+      padding: 9px 14px;
+      border-bottom: 1px solid var(--rule);
+      background: var(--subtle);
+    }
+
+    td {
+      padding: 9px 14px;
+      border-bottom: 1px solid #eceef0;
+      font-variant-numeric: tabular-nums;
+      vertical-align: top;
+    }
+
+    tr:last-child td { border-bottom: 0; }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .audit-list {
+      max-height: 250px;
+      overflow-y: auto;
+      padding: 6px 0;
+    }
+
+    .audit-row {
+      display: grid;
+      grid-template-columns: 76px minmax(0, 1fr);
+      gap: 10px;
+      padding: 7px 16px;
+      border-bottom: 1px solid #eceef0;
+      font-size: 12.5px;
+    }
+
+    .audit-row:last-child { border-bottom: 0; }
+    .audit-time { font-family: var(--font-mono); color: var(--muted); font-size: 11.5px; }
+    .audit-msg strong { font-weight: 500; }
+
+    .empty-msg {
+      padding: 20px 16px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    /* Maintenance modal */
+    dialog {
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      padding: 0;
+      max-width: 380px;
+      width: calc(100% - 32px);
+      background: var(--surface);
+      color: var(--ink);
+    }
+
+    dialog::backdrop {
+      background: rgba(27, 36, 48, 0.35);
+    }
+
+    .modal-body {
+      padding: 18px 20px;
+      display: grid;
+      gap: 12px;
+    }
+
+    .modal-body p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .pin-input {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid var(--rule);
+      border-radius: var(--radius);
+      font-family: var(--font-mono);
+      font-size: 16px;
+      letter-spacing: 0.2em;
+    }
+
+    .modal-error {
+      color: var(--alarm);
+      font-size: 12.5px;
+      min-height: 18px;
+    }
+
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      padding: 12px 20px;
+      border-top: 1px solid var(--rule);
+      background: var(--subtle);
+    }
+
+    .maintenance-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--warn-bg);
+      border: 1px solid #ebd09d;
+      border-radius: var(--radius);
+      font-size: 13px;
+      color: #683d00;
+      flex-wrap: wrap;
+    }
+
+    .maintenance-bar.open {
+      display: flex;
+    }
+
+    @media (max-width: 960px) {
+      .workspace, .logs-grid {
+        grid-template-columns: 1fr;
+      }
+      .app {
+        padding: 14px 16px 32px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <h1>Exhibit Guard</h1>
+        <span class="brand-context">Gallery A · Case 03 · Protected 3-D volume monitor</span>
+      </div>
+      <div class="header-actions">
+        <span id="statePill" class="state-pill ok" role="status" aria-live="polite">
+          <span class="state-dot"></span>
+          <span id="stateLabel">Monitoring</span>
+        </span>
+        <button id="authBtn" class="btn" type="button">Unlock maintenance</button>
+      </div>
+    </header>
+
+    <div id="maintenanceBar" class="maintenance-bar">
+      <span>Maintenance session active. Changes are written to the audit log.</span>
+      <div class="sim-group">
+        <button id="resetBgBtn" class="btn" type="button">Reset background</button>
+        <button id="relocConfirmBtn" class="btn" type="button">Confirm relocalization</button>
+        <button id="lockBtn" class="btn primary" type="button">Lock session</button>
+      </div>
+    </div>
+
+    <main class="workspace">
+      <section class="panel" aria-label="Live depth camera view">
+        <div class="panel-head">
+          <h2>Live camera view</h2>
+          <div class="segmented" role="tablist" aria-label="Display mode">
+            <button type="button" data-mode="split" class="active">Split</button>
+            <button type="button" data-mode="rgb">RGB + box</button>
+            <button type="button" data-mode="depth">Depth map</button>
+          </div>
+        </div>
+
+        <div class="viewport-wrap">
+          <div class="canvas-stage">
+            <canvas id="feed" width="960" height="540" aria-label="Simulated RGB and depth camera feed with 3-D protected box"></canvas>
+            <div id="stageNote" class="stage-overlay-note">Click anywhere on the scene to test 3-D ray-picking</div>
+          </div>
+
+          <div class="controls-bar">
+            <div class="sim-group" aria-label="Simulate system condition">
+              <span class="sim-label">Simulate:</span>
+              <button type="button" class="btn active" data-sim="clear">Clear</button>
+              <button type="button" class="btn danger" data-sim="intrusion">Intrusion</button>
+              <button type="button" class="btn" data-sim="blocked">Blocked view</button>
+              <button type="button" class="btn" data-sim="relocalize">Camera moved</button>
+              <button type="button" class="btn" data-sim="fault">Camera fault</button>
+            </div>
+            <div id="pickReadout" class="pick-readout">Ray-pick: waiting for click</div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="inspector">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Camera &amp; stream health</h2>
+            <span id="camBadge" class="status-tag ok">Connected</span>
+          </div>
+          <div class="section-body">
+            <dl class="kv-list">
+              <div class="kv"><dt>Device</dt><dd>RealSense D435</dd></div>
+              <div class="kv"><dt>Serial</dt><dd>944122074500</dd></div>
+              <div class="kv"><dt>Firmware · USB</dt><dd>5.17.3.10 · 3.2</dd></div>
+              <div class="kv"><dt>Factory intrinsics</dt><dd>608.9 / 607.6 px</dd></div>
+              <div class="kv"><dt>RGB / depth skew</dt><dd id="skewVal">−9.3 ms</dd></div>
+              <div class="kv"><dt>Depth noise (med)</dt><dd>1.45 mm</dd></div>
+              <div class="kv"><dt>Valid depth</dt><dd id="validVal">77.9%</dd></div>
+            </dl>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Alarm &amp; volume status</h2>
+          </div>
+          <div class="section-body">
+            <dl class="kv-list">
+              <div class="kv"><dt>Protected box</dt><dd>40 × 40 × 40 cm</dd></div>
+              <div class="kv"><dt>Plinth trim</dt><dd>+1.5 cm</dd></div>
+              <div class="kv"><dt>depth_floor_m</dt><dd>0.0043 m</dd></div>
+              <div class="kv"><dt>Alarm command</dt><dd id="cmdStatus"><span class="status-tag ok">Idle</span></dd></div>
+              <div class="kv"><dt>Audio feedback</dt><dd id="ackStatus"><span class="status-tag ok">Ready</span></dd></div>
+              <div class="kv"><dt>Pose anchor</dt><dd id="poseStatus">World + Exhibit locked</dd></div>
+            </dl>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>System state machine</h2>
+          </div>
+          <div class="section-body">
+            <div id="stateStrip" class="state-strip"></div>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <section class="logs-grid">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Incident log (events.csv)</h2>
+          <button id="exportBtn" class="btn" type="button">Copy manifest SHA-256</button>
+        </div>
+        <div id="eventsWrap"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Audit trail (audit.jsonl)</h2>
+        </div>
+        <div id="auditList" class="audit-list"></div>
+      </div>
+    </section>
+  </div>
+
+  <dialog id="pinDialog" aria-labelledby="pinTitle">
+    <div class="modal-body">
+      <h2 id="pinTitle" style="margin:0;font-size:16px;font-weight:600;">Unlock maintenance mode</h2>
+      <p>Enter your local PIN to reset the background model or confirm relocalization. Locks after 5 failed attempts. (Prototype PIN: <span class="mono">2468</span>)</p>
+      <input id="pinInput" class="pin-input" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="••••" />
+      <div id="pinError" class="modal-error" role="alert"></div>
+    </div>
+    <div class="modal-actions">
+      <button id="pinCancel" class="btn" type="button">Cancel</button>
+      <button id="pinSubmit" class="btn primary" type="button">Unlock</button>
+    </div>
+  </dialog>
+
+  <script>
+    const STATES = [
+      { id: "STARTING", label: "Starting", tone: "warn" },
+      { id: "CALIBRATION_REQUIRED", label: "Calibration required", tone: "warn" },
+      { id: "SCENE_SETUP", label: "Scene setup", tone: "warn" },
+      { id: "EXHIBIT_SELECTION", label: "Exhibit selection", tone: "warn" },
+      { id: "VOLUME_CONFIGURATION", label: "Volume setup", tone: "warn" },
+      { id: "RELOCALIZATION_REQUIRED", label: "Relocalization required", tone: "warn" },
+      { id: "MONITORING", label: "Monitoring", tone: "ok" },
+      { id: "DEGRADED", label: "Degraded", tone: "warn" },
+      { id: "ALARM", label: "Alarm", tone: "alarm" },
+      { id: "FAULT", label: "Fault", tone: "fault" },
+      { id: "RECOVERY_CHECK", label: "Recovery check", tone: "warn" }
+    ];
+
+    const state = {
+      viewMode: "split",
+      sim: "clear",
+      systemState: "MONITORING",
+      recoveryFrames: 0,
+      lastPick: null,
+      authUnlocked: false,
+      failedAttempts: 0,
+      locked: false,
+      nextEventId: 2,
+      openEvent: null,
+      events: [
+        { id: 1, status: "CLOSED", start: "10:14:22", duration: "1.20 s", area: "42.5 cm²", capture: "Raw + overlay + depth", sha: "9f3c2a1b...48e1" }
+      ],
+      audit: [
+        { time: nowTime(), type: "startup", text: "Guard started · D435 serial 944122074500 verified" },
+        { time: nowTime(), type: "state_transition", text: "Entered Monitoring after background check" }
+      ]
+    };
+
+    function nowTime() {
+      return new Date().toLocaleTimeString([], { hour12: false });
+    }
+
+    function addAudit(type, text) {
+      state.audit.unshift({ time: nowTime(), type, text });
+      if (state.audit.length > 40) state.audit.pop();
+      renderAudit();
+    }
+
+    function setSystemState(id, reason) {
+      if (state.systemState === id) return;
+      state.systemState = id;
+      const meta = STATES.find(s => s.id === id);
+      const pill = document.getElementById("statePill");
+      pill.className = `state-pill ${meta.tone}`;
+      document.getElementById("stateLabel").textContent = meta.label;
+      addAudit("state_transition", `${meta.label}${reason ? " — " + reason : ""}`);
+      renderStateStrip();
+      renderStatusFields();
+    }
+
+    function renderStateStrip() {
+      const strip = document.getElementById("stateStrip");
+      strip.innerHTML = STATES.map(s => {
+        const current = s.id === state.systemState;
+        return `<div class="state-item ${current ? "current " + s.tone : ""}"><span class="dot"></span><span>${s.label}</span></div>`;
+      }).join("");
+    }
+
+    function renderStatusFields() {
+      const camBadge = document.getElementById("camBadge");
+      const skewVal = document.getElementById("skewVal");
+      const validVal = document.getElementById("validVal");
+      const cmdStatus = document.getElementById("cmdStatus");
+      const ackStatus = document.getElementById("ackStatus");
+      const poseStatus = document.getElementById("poseStatus");
+      const stageNote = document.getElementById("stageNote");
+
+      if (state.sim === "fault") {
+        camBadge.className = "status-tag fault";
+        camBadge.textContent = "Disconnected";
+        skewVal.textContent = "—";
+        validVal.textContent = "0.0%";
+        cmdStatus.innerHTML = '<span class="status-tag fault">Fault alert</span>';
+        ackStatus.innerHTML = '<span class="status-tag warn">Unconfirmed</span>';
+        poseStatus.textContent = "Last good exhibit kept";
+        stageNote.textContent = "Camera error caught — retrying recovery without crashing";
+      } else if (state.sim === "blocked") {
+        camBadge.className = "status-tag warn";
+        camBadge.textContent = "Occluded";
+        skewVal.textContent = "−9.4 ms";
+        validVal.textContent = "18.2%";
+        cmdStatus.innerHTML = '<span class="status-tag ok">Idle</span>';
+        ackStatus.innerHTML = '<span class="status-tag ok">Ready</span>';
+        poseStatus.textContent = "View blocked (fail-closed)";
+        stageNote.textContent = "Degraded: box ROI occluded — recovery gate requires 5 healthy frames";
+      } else if (state.sim === "relocalize") {
+        camBadge.className = "status-tag ok";
+        camBadge.textContent = "Connected";
+        skewVal.textContent = "−9.2 ms";
+        validVal.textContent = "76.4%";
+        cmdStatus.innerHTML = '<span class="status-tag ok">Idle</span>';
+        ackStatus.innerHTML = '<span class="status-tag ok">Ready</span>';
+        poseStatus.textContent = "World anchor shifted";
+        stageNote.textContent = "Camera moved — exhibit frame preserved pending relocalization";
+      } else if (state.sim === "intrusion") {
+        camBadge.className = "status-tag ok";
+        camBadge.textContent = "Connected";
+        skewVal.textContent = "−9.3 ms";
+        validVal.textContent = "79.1%";
+        cmdStatus.innerHTML = '<span class="status-tag alarm">Requested</span>';
+        ackStatus.innerHTML = '<span class="status-tag ok">Acknowledged</span>';
+        poseStatus.textContent = "World + Exhibit locked";
+        stageNote.textContent = "Alarm triggered before logger write — raw + overlay + pre-dwell saved";
+      } else {
+        camBadge.className = "status-tag ok";
+        camBadge.textContent = "Connected";
+        skewVal.textContent = "−9.3 ms";
+        validVal.textContent = "77.9%";
+        cmdStatus.innerHTML = '<span class="status-tag ok">Idle</span>';
+        ackStatus.innerHTML = '<span class="status-tag ok">Ready</span>';
+        poseStatus.textContent = "World + Exhibit locked";
+        stageNote.textContent = "Click anywhere on the scene to test 3-D ray-picking";
+      }
+    }
+
+    function renderEvents() {
+      const wrap = document.getElementById("eventsWrap");
+      if (!state.events.length) {
+        wrap.innerHTML = '<div class="empty-msg">No alarm events recorded yet. Trigger "Intrusion" to test logging.</div>';
+        return;
+      }
+      wrap.innerHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th>Event</th>
+              <th>Status</th>
+              <th>Time</th>
+              <th>Duration</th>
+              <th>Peak area</th>
+              <th>Evidence</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.events.map(ev => `
+              <tr>
+                <td class="mono">#${String(ev.id).padStart(4, "0")}</td>
+                <td><span class="status-tag ${ev.status === "OPEN" ? "alarm" : "ok"}">${ev.status}</span></td>
+                <td class="mono">${ev.start}</td>
+                <td class="mono">${ev.duration}</td>
+                <td class="mono">${ev.area}</td>
+                <td>${ev.capture}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>`;
+    }
+
+    function renderAudit() {
+      const list = document.getElementById("auditList");
+      list.innerHTML = state.audit.map(a => `
+        <div class="audit-row">
+          <span class="audit-time">${a.time}</span>
+          <div class="audit-msg"><strong>${a.type}</strong> · ${a.text}</div>
+        </div>
+      `).join("");
+    }
+
+    function applySimulation(sim) {
+      const prev = state.sim;
+      state.sim = sim;
+      document.querySelectorAll("[data-sim]").forEach(b => b.classList.toggle("active", b.dataset.sim === sim));
+
+      if (prev === "intrusion" && sim !== "intrusion" && state.openEvent) {
+        state.openEvent.status = "CLOSED";
+        state.openEvent.duration = "1.45 s";
+        addAudit("alarm_closed", `Event #${String(state.openEvent.id).padStart(4, "0")} closed`);
+        state.openEvent = null;
+        renderEvents();
+      }
+
+      if (sim === "intrusion") {
+        setSystemState("ALARM", "hand inside trimmed protected box");
+        if (!state.openEvent) {
+          const ev = {
+            id: state.nextEventId++,
+            status: "OPEN",
+            start: nowTime(),
+            duration: "active",
+            area: "68.2 cm²",
+            capture: "Raw + overlay + pre-dwell",
+            sha: Math.random().toString(16).slice(2, 10) + "..." + Math.random().toString(16).slice(2, 6)
+          };
+          state.openEvent = ev;
+          state.events.unshift(ev);
+          addAudit("alarm_open", `Event #${String(ev.id).padStart(4, "0")} opened · alarm_requested=true`);
+          renderEvents();
+        }
+      } else if (sim === "blocked") {
+        setSystemState("DEGRADED", "box ROI occluded");
+      } else if (sim === "relocalize") {
+        setSystemState("RELOCALIZATION_REQUIRED", "camera anchor moved");
+      } else if (sim === "fault") {
+        setSystemState("FAULT", "camera stream disconnected");
+      } else {
+        if (["DEGRADED", "FAULT", "RELOCALIZATION_REQUIRED"].includes(state.systemState)) {
+          setSystemState("RECOVERY_CHECK", "verifying 5 consecutive healthy frames");
+          setTimeout(() => {
+            if (state.sim === "clear" && state.systemState === "RECOVERY_CHECK") {
+              setSystemState("MONITORING", "recovery check passed");
+            }
+          }, 900);
+        } else {
+          setSystemState("MONITORING", "scene clear");
+        }
+      }
+      renderStatusFields();
+      drawScene();
+    }
+
+    /* Canvas rendering (RGB + Depth + projected 3-D box) */
+    const canvas = document.getElementById("feed");
+    const ctx = canvas.getContext("2d");
+
+    function drawBox(ox, oy, w, h, color, dashed = false) {
+      const cx = ox + w * 0.5;
+      const cy = oy + h * 0.56;
+      const shiftX = state.sim === "relocalize" ? w * 0.06 : 0;
+      const bw = w * 0.36;
+      const bh = h * 0.42;
+      const dx = w * 0.055;
+      const dy = -h * 0.07;
+
+      const f = [
+        [cx - bw / 2 + shiftX, cy - bh / 2],
+        [cx + bw / 2 + shiftX, cy - bh / 2],
+        [cx + bw / 2 + shiftX, cy + bh / 2],
+        [cx - bw / 2 + shiftX, cy + bh / 2]
+      ];
+      const b = f.map(([x, y]) => [x + dx, y + dy]);
+
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.2;
+      if (dashed) ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        ctx.moveTo(f[i][0], f[i][1]);
+        ctx.lineTo(f[(i + 1) % 4][0], f[(i + 1) % 4][1]);
+        ctx.moveTo(b[i][0], b[i][1]);
+        ctx.lineTo(b[(i + 1) % 4][0], b[(i + 1) % 4][1]);
+        ctx.moveTo(f[i][0], f[i][1]);
+        ctx.lineTo(b[i][0], b[i][1]);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawPanel(isDepth, ox, oy, w, h) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(ox, oy, w, h);
+      ctx.clip();
+
+      if (state.sim === "fault") {
+        ctx.fillStyle = "#1f1829";
+        ctx.fillRect(ox, oy, w, h);
+        ctx.fillStyle = "#d8b4fe";
+        ctx.font = '600 18px "IBM Plex Sans", sans-serif';
+        ctx.fillText("Camera fault — no frames", ox + 28, oy + h / 2 - 6);
+        ctx.fillStyle = "#c4b5fd";
+        ctx.font = '13px "IBM Plex Mono", monospace';
+        ctx.fillText("SYSTEM STATE -> FAULT (retrying USB stream)", ox + 28, oy + h / 2 + 18);
+        ctx.restore();
+        return;
+      }
+
+      if (isDepth) {
+        const g = ctx.createLinearGradient(ox, oy, ox, oy + h);
+        g.addColorStop(0, "#10214c");
+        g.addColorStop(0.55, "#1b7a78");
+        g.addColorStop(1, "#3fb87f");
+        ctx.fillStyle = g;
+        ctx.fillRect(ox, oy, w, h);
+      } else {
+        const g = ctx.createLinearGradient(ox, oy, ox, oy + h);
+        g.addColorStop(0, "#cfd3d8");
+        g.addColorStop(0.65, "#bfc4cb");
+        g.addColorStop(1, "#8d9299");
+        ctx.fillStyle = g;
+        ctx.fillRect(ox, oy, w, h);
+      }
+
+      // Plinth
+      const shiftX = state.sim === "relocalize" ? w * 0.06 : 0;
+      ctx.fillStyle = isDepth ? "#48c990" : "#e6e4de";
+      ctx.fillRect(ox + w * 0.30 + shiftX, oy + h * 0.72, w * 0.42, h * 0.28);
+
+      // Exhibit sculpture (vase silhouette)
+      ctx.fillStyle = isDepth ? "#e9a23b" : "#5e6a78";
+      ctx.beginPath();
+      ctx.ellipse(ox + w * 0.51 + shiftX, oy + h * 0.59, w * 0.075, h * 0.13, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillRect(ox + w * 0.475 + shiftX, oy + h * 0.40, w * 0.07, h * 0.09);
+
+      // ArUco anchor markers
+      ctx.fillStyle = isDepth ? "#183f5e" : "#111827";
+      ctx.fillRect(ox + w * 0.10, oy + h * 0.14, w * 0.06, w * 0.06);
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(ox + w * 0.112, oy + h * 0.152, w * 0.018, w * 0.018);
+      ctx.fillRect(ox + w * 0.136, oy + h * 0.176, w * 0.016, w * 0.016);
+
+      ctx.fillStyle = isDepth ? "#183f5e" : "#111827";
+      ctx.fillRect(ox + w * 0.33 + shiftX, oy + h * 0.78, w * 0.055, w * 0.055);
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(ox + w * 0.342 + shiftX, oy + h * 0.792, w * 0.015, w * 0.015);
+
+      // Simulated hand intrusion
+      if (state.sim === "intrusion") {
+        ctx.fillStyle = isDepth ? "#ef4444" : "#c78d6b";
+        ctx.beginPath();
+        ctx.roundRect(ox + w * 0.54, oy + h * 0.44, w * 0.24, h * 0.09, 18);
+        ctx.fill();
+      }
+
+      // Blocked view overlay
+      if (state.sim === "blocked") {
+        ctx.fillStyle = isDepth ? "rgba(15, 23, 42, 0.85)" : "rgba(45, 50, 56, 0.82)";
+        ctx.fillRect(ox + w * 0.24, oy + h * 0.18, w * 0.54, h * 0.62);
+        ctx.fillStyle = "#fde68a";
+        ctx.font = '600 14px "IBM Plex Sans", sans-serif';
+        ctx.fillText("Occluded region", ox + w * 0.38, oy + h * 0.50);
+      }
+
+      // Protected volume wireframe
+      const boxColor =
+        state.sim === "intrusion" ? "#d92d20" :
+        state.sim === "blocked" ? "#d97706" :
+        state.sim === "relocalize" ? "#d97706" :
+        "#2457a6";
+      drawBox(ox, oy, w, h, boxColor, state.sim === "relocalize");
+
+      // Label tag
+      ctx.fillStyle = "rgba(255,255,255,0.9)";
+      ctx.fillRect(ox + 12, oy + 12, isDepth ? 92 : 84, 24);
+      ctx.fillStyle = "#1b2430";
+      ctx.font = '500 12px "IBM Plex Sans", sans-serif';
+      ctx.fillText(isDepth ? "Depth map" : "RGB + box", ox + 22, oy + 28);
+
+      // Ray-pick marker
+      if (state.lastPick) {
+        const px = ox + state.lastPick.rx * w;
+        const py = oy + state.lastPick.ry * h;
+        ctx.strokeStyle = state.lastPick.ambiguous ? "#d97706" : "#1e6b52";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(px, py, 8, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    function drawScene() {
+      const W = canvas.width;
+      const H = canvas.height;
+      ctx.clearRect(0, 0, W, H);
+      if (state.viewMode === "split") {
+        drawPanel(false, 0, 0, W / 2, H);
+        drawPanel(true, W / 2, 0, W / 2, H);
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(W / 2, 0);
+        ctx.lineTo(W / 2, H);
+        ctx.stroke();
+      } else if (state.viewMode === "rgb") {
+        drawPanel(false, 0, 0, W, H);
+      } else {
+        drawPanel(true, 0, 0, W, H);
+      }
+    }
+
+    /* Events wiring */
+    document.querySelectorAll("[data-mode]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.viewMode = btn.dataset.mode;
+        document.querySelectorAll("[data-mode]").forEach(b => b.classList.toggle("active", b === btn));
+        drawScene();
+      });
+    });
+
+    document.querySelectorAll("[data-sim]").forEach(btn => {
+      btn.addEventListener("click", () => applySimulation(btn.dataset.sim));
+    });
+
+    canvas.addEventListener("click", e => {
+      if (state.sim === "fault") return;
+      const rect = canvas.getBoundingClientRect();
+      const x = (e.clientX - rect.left) / rect.width;
+      const y = (e.clientY - rect.top) / rect.height;
+      const rx = state.viewMode === "split" ? (x < 0.5 ? x * 2 : (x - 0.5) * 2) : x;
+      const ry = y;
+      const nearEdge = Math.abs(rx - 0.51) > 0.06 && Math.abs(rx - 0.51) < 0.10 && ry > 0.38 && ry < 0.72;
+      state.lastPick = { rx, ry, ambiguous: nearEdge };
+      const readout = document.getElementById("pickReadout");
+      if (nearEdge) {
+        readout.textContent = "Ray-pick: ambiguous edge rejected (spread > 0.05 m)";
+        readout.style.color = "var(--warn)";
+      } else {
+        const px = ((rx - 0.5) * 0.8).toFixed(2);
+        const py = ((0.5 - ry) * 0.6).toFixed(2);
+        const pz = (0.55 + (1 - ry) * 0.25).toFixed(2);
+        readout.textContent = `Ray-pick: (${px}, ${py}, ${pz}) m in exhibit frame`;
+        readout.style.color = "var(--ok)";
+      }
+      drawScene();
+    });
+
+    document.getElementById("exportBtn").addEventListener("click", () => {
+      const sha = state.events[0]?.sha || "none";
+      navigator.clipboard?.writeText(sha).catch(() => {});
+      addAudit("manifest_copied", `SHA-256 manifest digest copied (${sha})`);
+    });
+
+    /* Maintenance PIN modal */
+    const dialog = document.getElementById("pinDialog");
+    const pinInput = document.getElementById("pinInput");
+    const pinError = document.getElementById("pinError");
+    const maintBar = document.getElementById("maintenanceBar");
+
+    document.getElementById("authBtn").addEventListener("click", () => {
+      if (state.authUnlocked) return;
+      pinInput.value = "";
+      pinError.textContent = state.locked ? "Authorization locked after repeated failed attempts." : "";
+      dialog.showModal();
+      pinInput.focus();
+    });
+
+    document.getElementById("pinCancel").addEventListener("click", () => dialog.close());
+
+    document.getElementById("pinSubmit").addEventListener("click", () => {
+      if (state.locked) {
+        pinError.textContent = "Locked. Restart session to reset lockout.";
+        addAudit("auth_denied", "Attempt while locked");
+        return;
+      }
+      if (pinInput.value === "2468") {
+        state.authUnlocked = true;
+        state.failedAttempts = 0;
+        maintBar.classList.add("open");
+        document.getElementById("authBtn").textContent = "Maintenance unlocked";
+        document.getElementById("authBtn").disabled = true;
+        addAudit("auth_granted", "Maintenance PIN verified");
+        dialog.close();
+      } else {
+        state.failedAttempts++;
+        if (state.failedAttempts >= 5) {
+          state.locked = true;
+          pinError.textContent = "Locked after 5 failed attempts.";
+          addAudit("auth_locked", "Maintenance locked after 5 failed PIN attempts");
+        } else {
+          pinError.textContent = `Invalid PIN (${state.failedAttempts}/5 attempts).`;
+          addAudit("auth_denied", `Invalid PIN (${state.failedAttempts}/5)`);
+        }
+      }
+    });
+
+    document.getElementById("resetBgBtn").addEventListener("click", () => {
+      addAudit("background_reset", "Operator confirmed background reset");
+      setSystemState("STARTING", "re-learning background");
+      setTimeout(() => setSystemState("MONITORING", "background ready"), 850);
+    });
+
+    document.getElementById("relocConfirmBtn").addEventListener("click", () => {
+      addAudit("relocalized", "Operator confirmed dual-fiducial pose");
+      applySimulation("clear");
+    });
+
+    document.getElementById("lockBtn").addEventListener("click", () => {
+      state.authUnlocked = false;
+      maintBar.classList.remove("open");
+      document.getElementById("authBtn").textContent = "Unlock maintenance";
+      document.getElementById("authBtn").disabled = false;
+      addAudit("auth_locked", "Maintenance session locked by operator");
+    });
+
+    /* Initial render */
+    renderStateStrip();
+    renderStatusFields();
+    renderEvents();
+    renderAudit();
+    drawScene();
+  </script>
+</body>
+</html>
