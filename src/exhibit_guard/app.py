@@ -9,21 +9,12 @@ import cv2
 import numpy as np
 
 from exhibit_guard import __version__, calibration, config, geometry, synthetic
-from exhibit_guard.alarm import AlarmState
+from exhibit_guard.alarm import AlarmController, AlarmState, AudibleOutput, VisualAlertOutput
 from exhibit_guard.detection import BackgroundModel, Guard, GuardResult, clean_depth
 from exhibit_guard.logger import DEFAULT_EVENTS_DIR, EventLogger
 from exhibit_guard.sources import CameraError, EndOfSource, PlaybackSource, RealSenseSource
 
 WINDOW_NAME = "Exhibit Guard"
-
-
-def _beep() -> None:
-    try:
-        import winsound
-
-        winsound.Beep(1000, 150)
-    except Exception:
-        pass
 
 
 def _colorize_depth(depth_m: np.ndarray, max_m: float = 3.0) -> np.ndarray:
@@ -57,6 +48,8 @@ def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Co
         box_color = (0, 255, 255)
     elif res.state == AlarmState.ALARM:
         box_color = (0, 0, 255)
+    elif res.state == AlarmState.FAULT:
+        box_color = (255, 0, 255)
     geometry.draw_box_wireframe(vis, box, cfg.world.matrix(), cfg.intrinsics.matrix(), color=box_color, thickness=2)
 
     for track in res.tracks:
@@ -99,12 +92,22 @@ def run_guard(
     display: bool = True,
     beep: bool = True,
     max_frames: int | None = None,
+    alarm_controller: AlarmController | None = None,
+    event_logger: EventLogger | None = None,
 ) -> int:
     """Run Guard mode over any DepthSource; returns number of alarms triggered."""
     cfg = _sync_intrinsics(cfg, source)
     bg_model = BackgroundModel.load(bg_path) if bg_path.exists() else None
     guard = Guard(cfg, bg_model=bg_model, learn_frames=learn_frames)
-    logger = EventLogger(events_dir=events_dir)
+    logger = event_logger if event_logger is not None else EventLogger(events_dir=events_dir)
+    owns_controller = alarm_controller is None
+    if alarm_controller is None:
+        outputs = []
+        if display:
+            outputs.append(VisualAlertOutput())
+        if beep:
+            outputs.append(AudibleOutput())
+        alarm_controller = AlarmController(outputs)
     alarms = 0
     frames = 0
     last_ts = None
@@ -118,11 +121,17 @@ def run_guard(
             frames += 1
             last_ts = frame.timestamp
             res = guard.process(frame)
-            logger.handle(frame, res, cfg)
             if res.triggered:
                 alarms += 1
-                if beep:
-                    _beep()
+                alarm_controller.trigger(event_id=alarms)
+            elif res.ended:
+                alarm_controller.clear()
+            if alarm_controller.has_fault:
+                print("WARNING: alarm output fault active", file=sys.stderr)
+            try:
+                logger.handle(frame, res, cfg)
+            except Exception as err:
+                print(f"ERROR: event logging failed (alarm not suppressed): {err}", file=sys.stderr)
             if display:
                 panel = _draw_guard_hud(frame.color, frame.depth_m, cfg, res)
                 cv2.imshow(WINDOW_NAME, panel)
@@ -131,8 +140,14 @@ def run_guard(
                     break
                 if key == ord("b"):
                     guard.reset_background()
+                    alarm_controller.clear()
     finally:
-        logger.close(last_ts)
+        if owns_controller:
+            alarm_controller.close()
+        try:
+            logger.close(last_ts)
+        except Exception as err:
+            print(f"ERROR: failed to close event logger: {err}", file=sys.stderr)
         if display:
             cv2.destroyAllWindows()
     return alarms

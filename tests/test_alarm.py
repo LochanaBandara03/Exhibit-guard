@@ -1,6 +1,17 @@
+import threading
+import time
+
 import pytest
 
-from exhibit_guard.alarm import AlarmMachine, AlarmState
+from exhibit_guard.alarm import (
+    AlarmController,
+    AlarmMachine,
+    AlarmOutput,
+    AlarmState,
+    AudibleOutput,
+    OutputStatus,
+    VisualAlertOutput,
+)
 
 
 def test_single_intrusion_raises_exactly_one_alarm():
@@ -44,3 +55,92 @@ def test_second_alarm_fires_only_after_cooldown():
     assert m.update(True, 2.25).state == AlarmState.SUSPECT
     # Dwell completes -> second alarm triggers
     assert m.update(True, 2.40).triggered
+
+
+def test_alarm_machine_fault_state_latches_until_cleared():
+    m = AlarmMachine(dwell_ms=100.0, cooldown_s=2.0)
+    m.set_fault()
+    step = m.update(True, 1.0)
+    assert step.state == AlarmState.FAULT
+    assert not step.triggered
+    m.clear_fault()
+    assert m.state == AlarmState.IDLE
+
+
+def test_audible_output_is_non_blocking_and_reports_errors(capsys):
+    done = threading.Event()
+
+    def slow_backend():
+        time.sleep(0.15)
+        done.set()
+
+    out = AudibleOutput(backend=slow_backend)
+    try:
+        t0 = time.monotonic()
+        status = out.trigger(event_id=1)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.05
+        assert status.requested is True
+        assert status.acknowledged is False
+        assert done.wait(timeout=1.0)
+        time.sleep(0.02)
+        final = out.get_status()
+        assert final.acknowledged is True
+        assert final.error is None
+    finally:
+        out.close()
+
+    def failing_backend():
+        raise RuntimeError("speaker disconnected")
+
+    failing = AudibleOutput(backend=failing_backend)
+    try:
+        failing.trigger(event_id=2)
+        deadline = time.monotonic() + 1.0
+        while failing.get_status().error is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        status = failing.get_status()
+        assert status.requested is True
+        assert status.acknowledged is False
+        assert "speaker disconnected" in (status.error or "")
+        assert "ALARM OUTPUT FAULT" in capsys.readouterr().err
+    finally:
+        failing.close()
+
+
+def test_alarm_controller_tracks_command_and_feedback_separately():
+    class FailingRelay(AlarmOutput):
+        name = "relay"
+
+        def trigger(self, event_id: int | None = None) -> OutputStatus:
+            raise OSError("gpio busy")
+
+    class AsyncRelay(AlarmOutput):
+        name = "async_relay"
+
+        def __init__(self):
+            self._status = OutputStatus(name=self.name, requested=False, acknowledged=False)
+
+        def trigger(self, event_id: int | None = None) -> OutputStatus:
+            self._status = OutputStatus(name=self.name, requested=True, acknowledged=False)
+            return self._status
+
+        def get_status(self) -> OutputStatus:
+            return self._status
+
+    visual = VisualAlertOutput()
+    async_relay = AsyncRelay()
+    ctrl = AlarmController([visual, FailingRelay(), async_relay])
+    statuses = ctrl.trigger(event_id=7)
+    assert len(statuses) == 3
+    assert ctrl.command_active is True
+    assert ctrl.any_acknowledged is True
+    assert ctrl.has_fault is True
+    assert ctrl.last_statuses["relay"].requested is True
+    assert ctrl.last_statuses["relay"].acknowledged is False
+    assert "gpio busy" in (ctrl.last_statuses["relay"].error or "")
+    async_relay._status = OutputStatus(name="async_relay", requested=True, acknowledged=True)
+    assert ctrl.refresh_statuses()["async_relay"].acknowledged is True
+    ctrl.clear()
+    assert ctrl.command_active is False
+    assert visual.active is False

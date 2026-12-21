@@ -55,3 +55,83 @@ def test_headless_guard_mode_on_playback_folder_with_saved_background(tmp_path):
         ]
     )
     assert rc == 0
+
+
+def test_run_guard_triggers_alarm_before_failing_logger(tmp_path, monkeypatch):
+    from exhibit_guard import synthetic
+    from exhibit_guard.alarm import AlarmController, AlarmOutput, AlarmState, OutputStatus
+    from exhibit_guard.detection import GuardResult
+    from exhibit_guard.sources import EndOfSource
+
+    order: list[str] = []
+
+    class RecordingOutput(AlarmOutput):
+        name = "recorder"
+
+        def trigger(self, event_id: int | None = None) -> OutputStatus:
+            order.append("alarm")
+            return OutputStatus(name=self.name, requested=True, acknowledged=True)
+
+    class FailingLogger:
+        def handle(self, frame, res, cfg):
+            if res.triggered:
+                order.append("logger")
+            raise OSError("disk full")
+
+        def close(self, last_ts=None):
+            raise OSError("disk full on close")
+
+    class OneFrameSource:
+        intrinsics = synthetic.SYNTHETIC_INTRINSICS
+
+        def __init__(self):
+            self._done = False
+
+        def read(self):
+            if self._done:
+                raise EndOfSource()
+            self._done = True
+            return Frame(
+                color=np.zeros((48, 64, 3), dtype=np.uint8),
+                depth_m=np.full((48, 64), 2.0, dtype=np.float64),
+                timestamp=1.0,
+            )
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        app.Guard,
+        "process",
+        lambda self, frame: GuardResult(
+            state=AlarmState.ALARM,
+            triggered=True,
+            ended=False,
+            event_start_s=1.0,
+            event_end_s=None,
+            bg_ready=True,
+            bg_progress=1.0,
+            view_blocked=False,
+            blobs=[],
+            tracks=[],
+            fg_mask=np.zeros((48, 64), dtype=bool),
+        ),
+    )
+
+    cfg = config.load(config.DEFAULT_PATH)
+    ctrl = AlarmController([RecordingOutput()])
+    alarms = app.run_guard(
+        OneFrameSource(),
+        cfg,
+        bg_path=tmp_path / "missing_bg.npz",
+        events_dir=tmp_path / "events",
+        learn_frames=1,
+        display=False,
+        beep=False,
+        alarm_controller=ctrl,
+        event_logger=FailingLogger(),
+    )
+
+    assert alarms == 1
+    assert ctrl.trigger_count == 1
+    assert order == ["alarm", "logger"]
