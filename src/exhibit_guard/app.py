@@ -308,31 +308,34 @@ def run_setup(
         nonlocal trackbars_created, last_uniform_cm
         if trackbars_created or extracted is None:
             return
-        init = max(1, min(100, int(round(default_margin_cm))))
+        init = max(0, min(100, int(round(default_margin_cm))))
         init_depth = _clamp_trackbar_cm(extracted.artifact.size[2], lo=3, hi=150)
         last_uniform_cm = init
         cv2.createTrackbar("Obj Depth cm", WINDOW_NAME, init_depth, 150, _noop)
         cv2.createTrackbar("Margin cm", WINDOW_NAME, init, 100, _noop)
         cv2.createTrackbar("Side X cm", WINDOW_NAME, init, 100, _noop)
-        cv2.createTrackbar("Vert Y cm", WINDOW_NAME, init, 100, _noop)
+        cv2.createTrackbar("Top Y cm", WINDOW_NAME, init, 100, _noop)
+        cv2.createTrackbar("Bottom Y cm", WINDOW_NAME, 0, 100, _noop)
         cv2.createTrackbar("Depth Z cm", WINDOW_NAME, init, 100, _noop)
         trackbars_created = True
 
     def _read_depth_and_margins() -> tuple[float, config.Margins]:
         nonlocal last_uniform_cm
         obj_depth_cm_val = max(3, cv2.getTrackbarPos("Obj Depth cm", WINDOW_NAME))
-        uni = max(1, cv2.getTrackbarPos("Margin cm", WINDOW_NAME))
+        uni = max(0, cv2.getTrackbarPos("Margin cm", WINDOW_NAME))
         if uni != last_uniform_cm:
             last_uniform_cm = uni
             cv2.setTrackbarPos("Side X cm", WINDOW_NAME, uni)
-            cv2.setTrackbarPos("Vert Y cm", WINDOW_NAME, uni)
+            cv2.setTrackbarPos("Top Y cm", WINDOW_NAME, uni)
             cv2.setTrackbarPos("Depth Z cm", WINDOW_NAME, uni)
-        sx_cm = max(1, cv2.getTrackbarPos("Side X cm", WINDOW_NAME))
-        vy_cm = max(1, cv2.getTrackbarPos("Vert Y cm", WINDOW_NAME))
-        dz_cm = max(1, cv2.getTrackbarPos("Depth Z cm", WINDOW_NAME))
+        sx_cm = max(0, cv2.getTrackbarPos("Side X cm", WINDOW_NAME))
+        ty_cm = max(0, cv2.getTrackbarPos("Top Y cm", WINDOW_NAME))
+        by_cm = max(0, cv2.getTrackbarPos("Bottom Y cm", WINDOW_NAME))
+        dz_cm = max(0, cv2.getTrackbarPos("Depth Z cm", WINDOW_NAME))
         return obj_depth_cm_val / 100.0, config.Margins(
             left_right_m=sx_cm / 100.0,
-            top_bottom_m=vy_cm / 100.0,
+            top_m=ty_cm / 100.0,
+            bottom_m=by_cm / 100.0,
             front_back_m=dz_cm / 100.0,
         )
 
@@ -379,7 +382,7 @@ def run_setup(
                         try:
                             m0 = default_margin_cm / 100.0
                             init_margins = config.Margins(
-                                left_right_m=m0, top_bottom_m=m0, front_back_m=m0
+                                left_right_m=m0, top_m=m0, bottom_m=0.0, front_back_m=m0
                             )
                             obj_depth_m = None if object_depth_cm is None else object_depth_cm / 100.0
                             extracted = artifact.extract_artifact_from_roi(
@@ -458,7 +461,7 @@ def run_setup(
                     stage = "SELECT_ROI"
                     status_msg = "Step 1/3: Drag box around artifact | ENTER/SPACE: confirm | R: reset | Q: quit"
                 elif key == ord("["):
-                    new_u = max(1, cv2.getTrackbarPos("Margin cm", WINDOW_NAME) - 1)
+                    new_u = max(0, cv2.getTrackbarPos("Margin cm", WINDOW_NAME) - 1)
                     cv2.setTrackbarPos("Margin cm", WINDOW_NAME, new_u)
                 elif key == ord("]"):
                     new_u = min(100, cv2.getTrackbarPos("Margin cm", WINDOW_NAME) + 1)
@@ -524,7 +527,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     m = args.margin_cm / 100.0
-    default_margins = config.Margins(left_right_m=m, top_bottom_m=m, front_back_m=m)
+    default_margins = config.Margins(left_right_m=m, top_m=m, bottom_m=0.0, front_back_m=m)
 
     print(f"Exhibit Guard {__version__} | OpenCV {cv2.__version__}, NumPy {np.__version__}")
     cfg = config.load(args.config)
