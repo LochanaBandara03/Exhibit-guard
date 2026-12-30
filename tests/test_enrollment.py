@@ -69,3 +69,38 @@ def test_fit_padded_box_rejects_too_few_points():
     mask[0, 0] = True
     with pytest.raises(ValueError, match="at least"):
         enrollment.fit_padded_box(depth, mask, geometry.make_transform(np.eye(3), [0, 0, 0])[:3, :3], np.eye(4))
+
+
+def test_guard_triggers_alarm_when_enrolled_exhibit_is_removed():
+    from exhibit_guard.alarm import AlarmState
+    from exhibit_guard.detection import BackgroundModel, Guard
+    from exhibit_guard.sources import Frame
+    from exhibit_guard.state import SystemState
+
+    color, depth = _synthetic_exhibit_scene()
+    mask = enrollment.segment_by_rect(depth, (240, 160, 160, 160), depth_band_m=0.15)
+    profile = enrollment.build_exhibit_profile(color, depth, mask, K_TEST, np.eye(4))
+
+    cfg = config.Config(
+        intrinsics=config.Intrinsics(610.0, 610.0, 320.0, 240.0, 640, 480, "factory"),
+        world=config.World(tuple(tuple(float(v) for v in r) for r in np.eye(4)), "marker"),
+        box=config.Box(profile.box_centre, profile.box_size, 0.0),
+        detection=config.Detection(3.0, 0.01, 10.0, dwell_ms=0.0, cooldown_s=1.0, box_margin_m=0.015),
+    )
+    bg = BackgroundModel(target_frames=1)
+    bg.add_frame(depth)
+    guard = Guard(cfg, bg_model=bg, exhibit_profile=profile, missing_frames_threshold=2)
+
+    # While exhibit sits in place -> MONITORING, not missing.
+    r_ok = guard.process(Frame(color, depth, 0.1))
+    assert r_ok.system_state == SystemState.MONITORING
+    assert r_ok.exhibit_missing is False
+
+    # Exhibit removed -> first missing frame waits, second triggers ALARM!
+    removed = np.full_like(depth, 2.0)
+    r_m1 = guard.process(Frame(color, removed, 0.2))
+    assert r_m1.exhibit_missing is False
+    r_m2 = guard.process(Frame(color, removed, 0.3))
+    assert r_m2.exhibit_missing is True
+    assert r_m2.state == AlarmState.ALARM
+    assert r_m2.triggered is True
