@@ -114,15 +114,68 @@ class Box:
         return np.all(np.abs(local) <= half + _BOX_EPS, axis=-1)
 
 
-def draw_box_wireframe(image, box, T_world_cam, K, color=(0, 255, 0), thickness=2):
-    """Draw the 12 box edges on a BGR image, skipping edges with a corner behind the camera."""
+def draw_box_wireframe(
+    image,
+    box,
+    T_world_cam,
+    K,
+    color=(0, 255, 0),
+    thickness=2,
+    depth_m=None,
+    z_tol_m=0.025,
+):
+    """Draw the 12 box edges on a BGR image, skipping edges with a corner behind the camera.
+
+    When depth_m is provided, edge segments lying physically behind scene geometry
+    (z_edge > depth_m + z_tol_m) are occluded so boxes wrap properly behind the artifact.
+    """
     corners = box.corners()
-    cam_z = apply_transform(invert_transform(T_world_cam), corners)[:, 2]
+    cam_corners = apply_transform(invert_transform(T_world_cam), corners)
     pixels = project_points(corners, T_world_cam, K)
+    if depth_m is None:
+        for a, b in _BOX_EDGES:
+            if cam_corners[a, 2] <= 0 or cam_corners[b, 2] <= 0:
+                continue
+            p = tuple(int(round(v)) for v in pixels[a])
+            q = tuple(int(round(v)) for v in pixels[b])
+            cv2.line(image, p, q, color, thickness)
+        return image
+
+    h, w = depth_m.shape[:2]
+    fx, fy = float(K[0, 0]), float(K[1, 1])
+    cx, cy = float(K[0, 2]), float(K[1, 2])
+    tol = float(z_tol_m)
+
     for a, b in _BOX_EDGES:
-        if cam_z[a] <= 0 or cam_z[b] <= 0:
+        if cam_corners[a, 2] <= 0 or cam_corners[b, 2] <= 0:
             continue
-        p = tuple(int(round(v)) for v in pixels[a])
-        q = tuple(int(round(v)) for v in pixels[b])
-        cv2.line(image, p, q, color, thickness)
+        pa, pb = cam_corners[a], cam_corners[b]
+        p, q = pixels[a], pixels[b]
+        n_steps = max(2, int(np.ceil(np.hypot(q[0] - p[0], q[1] - p[1]))))
+        t = np.linspace(0.0, 1.0, n_steps)[:, None]
+        pts = pa * (1.0 - t) + pb * t
+        z_edge = pts[:, 2]
+        u = np.rint(pts[:, 0] * fx / z_edge + cx).astype(int)
+        v = np.rint(pts[:, 1] * fy / z_edge + cy).astype(int)
+        in_b = (u >= 0) & (u < w) & (v >= 0) & (v < h)
+        visible = np.zeros(n_steps, dtype=bool)
+        if np.any(in_b):
+            d_scene = depth_m[v[in_b], u[in_b]]
+            valid = np.isfinite(d_scene) & (d_scene > 0.0)
+            visible[in_b] = (~valid) | (z_edge[in_b] <= d_scene + tol)
+
+        if not np.any(visible):
+            continue
+        padded = np.concatenate(([0], visible.astype(np.int8), [0]))
+        changes = np.diff(padded)
+        starts = np.nonzero(changes == 1)[0]
+        ends = np.nonzero(changes == -1)[0]
+        for s_idx, e_idx in zip(starts, ends):
+            cv2.line(
+                image,
+                (int(u[s_idx]), int(v[s_idx])),
+                (int(u[e_idx - 1]), int(v[e_idx - 1])),
+                color,
+                thickness,
+            )
     return image

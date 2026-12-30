@@ -139,3 +139,20 @@ def test_draw_box_wireframe_marks_pixels_on_edges():
     corner = geometry.project_points(box.corners()[:1], T, K)[0]
     u, v = int(round(corner[0])), int(round(corner[1]))
     assert (image[max(v - 2, 0):v + 3, max(u - 2, 0):u + 3, 1] == 255).any()
+
+
+def test_draw_box_wireframe_occludes_edges_behind_depth_surface():
+    img = np.zeros((480, 640, 3), dtype=np.uint8)
+    box = geometry.Box(centre=(0.0, 0.0, 1.20), size=(0.40, 0.40, 0.40), yaw=0.0)
+    # Front face at Z=1.00 m projects to u=[200, 440], v=[120, 360].
+    # Back face at Z=1.40 m projects to u=[234, 406], v=[154, 326].
+    depth_m = np.full((480, 640), 2.5, dtype=np.float64)
+    # Opaque artifact slab at Z=1.15 m covering the inner area (behind front face, in front of back face).
+    depth_m[150:330, 230:410] = 1.15
+
+    geometry.draw_box_wireframe(img, box, np.eye(4), K_TEST, color=(0, 255, 0), thickness=2, depth_m=depth_m)
+
+    # Front top edge at (u=320, v=120) is at Z=1.00 m (< 1.15 m) -> MUST be visible green.
+    assert np.any(img[118:123, 318:323, 1] > 0)
+    # Back top edge at (u=320, v=154) is at Z=1.40 m (> 1.15 m) behind the slab -> MUST be occluded.
+    assert np.all(img[152:157, 318:323] == 0)

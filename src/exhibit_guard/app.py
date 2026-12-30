@@ -88,12 +88,12 @@ def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Co
     T = cfg.world.matrix()
     K = cfg.intrinsics.matrix()
     if res.home_box is not None:
-        geometry.draw_box_wireframe(vis, res.home_box, T, K, color=GREY_BGR, thickness=1)
+        geometry.draw_box_wireframe(vis, res.home_box, T, K, color=GREY_BGR, thickness=1, depth_m=depth_m)
     tracked_art = res.tracked_artifact if res.tracked_artifact is not None else (cfg.artifact if cfg.artifact.configured else None)
     if tracked_art is not None:
         art_box = geometry.Box(centre=tracked_art.centre, size=tracked_art.size, yaw=0.0)
-        geometry.draw_box_wireframe(vis, art_box, T, K, color=CYAN_BGR, thickness=1)
-    geometry.draw_box_wireframe(vis, box, T, K, color=box_color, thickness=2)
+        geometry.draw_box_wireframe(vis, art_box, T, K, color=CYAN_BGR, thickness=1, depth_m=depth_m)
+    geometry.draw_box_wireframe(vis, box, T, K, color=box_color, thickness=2, depth_m=depth_m)
 
     for track in res.tracks:
         x, y, w, h = track.blob.bbox_px
@@ -448,7 +448,9 @@ def run_setup(
                 elif extracted is not None:
                     vis = _tint_mask(vis, extracted.fg_mask, color_bgr=CYAN_BGR, alpha=0.35)
                     art_box = geometry.Box(centre=extracted.artifact.centre, size=extracted.artifact.size, yaw=0.0)
-                    geometry.draw_box_wireframe(vis, art_box, extracted.world.matrix(), K, color=CYAN_BGR, thickness=2)
+                    geometry.draw_box_wireframe(
+                        vis, art_box, extracted.world.matrix(), K, color=CYAN_BGR, thickness=2, depth_m=frame.depth_m
+                    )
 
             elif stage == "MARGINS" and extracted is not None:
                 _ensure_margin_trackbars()
@@ -458,8 +460,8 @@ def run_setup(
                 T = extracted.world.matrix()
                 art_box = geometry.Box(centre=grown_artifact.centre, size=grown_artifact.size, yaw=0.0)
                 outer_box = geometry.Box(centre=safety_box.centre, size=safety_box.size, yaw=0.0)
-                geometry.draw_box_wireframe(vis, art_box, T, K, color=CYAN_BGR, thickness=2)
-                geometry.draw_box_wireframe(vis, outer_box, T, K, color=GREEN_BGR, thickness=2)
+                geometry.draw_box_wireframe(vis, art_box, T, K, color=CYAN_BGR, thickness=2, depth_m=frame.depth_m)
+                geometry.draw_box_wireframe(vis, outer_box, T, K, color=GREEN_BGR, thickness=2, depth_m=frame.depth_m)
                 sx, sy, sz = safety_box.size
                 status_msg = (
                     f"Step 3/3: Safety box {sx * 100:.0f}x{sy * 100:.0f}x{sz * 100:.0f} cm | "

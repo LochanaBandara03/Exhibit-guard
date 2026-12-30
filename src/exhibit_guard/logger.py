@@ -98,14 +98,16 @@ class EventLogger:
         K = cfg.intrinsics.matrix()
         if result is not None and result.active_safety_box is not None:
             if result.home_box is not None:
-                geometry.draw_box_wireframe(overlay, result.home_box, T, K, color=(180, 180, 180), thickness=1)
+                geometry.draw_box_wireframe(
+                    overlay, result.home_box, T, K, color=(180, 180, 180), thickness=1, depth_m=frame.depth_m
+                )
             box = result.active_safety_box
             reason_txt = result.alarm_reason.value.upper() if result.alarm_reason else "INTRUSION"
             label = f"ALARM #{event_id} ({reason_txt})"
         else:
             box = effective_safety_box(cfg)
             label = f"ALARM #{event_id}"
-        geometry.draw_box_wireframe(overlay, box, T, K, color=(0, 0, 255), thickness=2)
+        geometry.draw_box_wireframe(overlay, box, T, K, color=(0, 0, 255), thickness=2, depth_m=frame.depth_m)
         cv2.putText(overlay, label, (12, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
         cv2.imwrite(str(self.events_dir / f"{event_id:04d}_color.jpg"), overlay)
         depth_mm = m_to_mm(np.nan_to_num(frame.depth_m, nan=0.0))
