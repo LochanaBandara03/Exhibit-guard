@@ -539,8 +539,6 @@ def main(argv: list[str] | None = None) -> int:
         help="override artifact thickness growing into depth (+Z) from its front face in cm",
     )
     parser.add_argument("--roi", type=str, default=None, help="x,y,w,h pixel ROI on RGB frame for non-interactive setup")
-    parser.add_argument("--marker-size", type=float, default=0.10, help="(deprecated) ArUco marker side length in metres")
-    parser.add_argument("--marker-id", type=int, default=None, help="(deprecated) ArUco marker ID")
     parser.add_argument("--learn-frames", type=int, default=30)
     parser.add_argument("--max-frames", type=int, default=None)
     parser.add_argument("--no-display", action="store_true", help="run headlessly without OpenCV windows")

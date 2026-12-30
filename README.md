@@ -4,7 +4,7 @@ A depth-camera museum alarm. It tracks an exhibit in **3-D** using an Intel Real
 
 CO4204 Computer Vision and Image Processing · Mini Project A3. Design details are in [plan.md](plan.md).
 
-**Status:** Zero-dependency all-in-one local **Web UI** (`web_ui.py` + `web/index.html`, default launch mode), markerless front-anchored 3-D artifact setup wizard, RealSense D435 spatial/temporal depth filtering, **dynamic-only RGB-D tracking** (`DynamicGuard`, 3-D Safety Shell, `home_box` geofence), **return-after-loss operator confirmation** (`unconfirmed_after_loss` latch), depth-occluded 3-D box wireframes, **system-datetime event logging** (`events/events.csv`), 2-D MOG2 baseline, evaluator, and parameter sweep are implemented and tested (`118` tests collected).
+**Status:** Zero-dependency all-in-one local **Web UI** (`web_ui.py` + `web/index.html`, default launch mode), markerless front-anchored 3-D artifact setup wizard, RealSense D435 spatial/temporal depth filtering, **dynamic-only RGB-D tracking** (`DynamicGuard`, 3-D Safety Shell, `home_box` geofence), **return-after-loss operator confirmation** (`unconfirmed_after_loss` latch), depth-occluded 3-D box wireframes, **system-datetime event logging** (`events/events.csv`), 2-D MOG2 baseline, evaluator, and parameter sweep are implemented and tested (`114` tests collected).
 
 ---
 
@@ -30,8 +30,6 @@ CO4204 Computer Vision and Image Processing · Mini Project A3. Design details a
    - **Return-After-Loss Confirmation (`unconfirmed_after_loss`):** If the artifact stays missing past `lost_timeout_s` (`LOST`) and later returns and is re-identified (`TRACKING`), it stays flagged as **`UNCONFIRMED AFTER LOSS`** (amber box + warning banner) until an operator explicitly clicks **Confirm Artifact** (or presses **`C`** in CLI mode). Brief occlusions (`OCCLUDED` recovering before timeout) do **not** trigger this flag. Active `INTRUSION` / `OUT_OF_ZONE` alarms keep higher priority.
    - **Depth-Occluded 3-Box HUD & System-Datetime Event Logger:** `geometry.draw_box_wireframe(..., depth_m=...)` hides wireframe segments lying behind scene geometry across all three boxes (**Grey** `home_box`, **Cyan/Orange** tracked artifact, **Green/Yellow/Red** moving safety box). `EventLogger` writes local system datetimes (`YYYY-MM-DD HH:MM:SS`) to `events/events.csv` plus `<id>_color.jpg` and `<id>_depth.png` snapshots.
 
-*(Note: the legacy static `Guard` class remains in `detection.py` solely for offline unit and baseline-evaluation tests; runtime CLI and Web UI rely exclusively on `DynamicGuard`.)*
-
 ---
 
 ## Algorithms & Filters by System Function
@@ -51,7 +49,6 @@ Every image-processing filter, computer-vision algorithm, geometric transform, a
 | **Event Logging & Depth Visualization** | `logger.py` — `EventLogger`; `app.py` — `_colorize_depth` | - Logs local **system datetime** (`datetime.now().strftime("%Y-%m-%d %H:%M:%S")`) alongside frame-based `duration_s`<br>- Saves annotated `<id>_color.jpg` and lossless 16-bit millimetre `<id>_depth.png`<br>- Depth visualization: normalized inverse depth `[0, 3 m]` mapped through **`cv2.COLORMAP_TURBO`** (invalid pixels rendered black) |
 | **All-in-One Local Web UI** | `web_ui.py` & `web/index.html` | - Python stdlib `ThreadingHTTPServer` + REST JSON API<br>- Live **MJPEG** streaming (`multipart/x-mixed-replace`, `cv2.imencode(".jpg", quality=82)` for RGB; depth encoded on demand only when Depth View is open)<br>- Client-side HTML5 `<canvas>` drag-to-select ROI mapped 1:1 to source image dimensions<br>- Path-traversal guard via strict regex (`^\d{4}_(color\.jpg|depth\.png)$`) on `/api/events/<filename>` |
 | **2-D Baseline (Evaluation Only)** | `baseline2d.py` — `Baseline2DGuard` | - **`cv2.createBackgroundSubtractorMOG2`** colour background subtraction inside the projected box convex hull (`detectShadows=False`, `varThreshold=25.0`) + `3×3` ellipse `MORPH_OPEN` |
-| **Legacy Optional Calibration** | `calibration.py` — `marker_pose`, `calibrate_chessboard` | - ArUco marker detection (`DICT_4X4_50`, `CORNER_REFINE_SUBPIX`) + `cv2.solvePnP(..., SOLVEPNP_IPPE_SQUARE)` + `cv2.Rodrigues`<br>- Chessboard intrinsics (`cv2.findChessboardCorners` + `cv2.cornerSubPix` + `cv2.calibrateCamera`) |
 
 ### Key Concepts: Blobs, Dwell Timer & Cooldown
 
@@ -87,7 +84,7 @@ uv sync --extra realsense
 ## Running Exhibit Guard
 
 ### 1. All-in-One Web UI (Default)
-Place the RealSense D435 on a tripod facing the exhibit (roughly **0.6–1.5 m**). No chessboard calibration, ArUco markers, or table-plane fitting is needed.
+Place the RealSense D435 on a tripod facing the exhibit (roughly **0.6–1.5 m**). Exhibit Guard works directly in the camera's aligned 3-D metric coordinate frame (`X` right, `Y` down, `Z` depth) using factory intrinsics.
 
 ```bash
 # Launch Web UI (opens http://127.0.0.1:8765 automatically)
@@ -122,10 +119,6 @@ CLI keyboard controls during monitoring: **`C`** confirms an artifact returned a
 ```bash
 # Confirm USB connection, factory intrinsics, and measure static depth noise (std in mm)
 uv run --extra realsense python tools/check_realsense.py --measure-noise 60
-
-# Optional legacy ArUco marker generation & chessboard verification
-uv run python tools/make_marker.py --id 0 --out marker_0.png
-uv run python tools/calibrate_chessboard.py --help
 ```
 
 ---
@@ -188,7 +181,7 @@ Exact versions are pinned in `uv.lock`.
 
 | Library | Version | Used for |
 |---|---|---|
-| opencv-python | 5.0.0.93 | Image processing, GrabCut, ORB/template tracking, MOG2 baseline, ArUco, MJPEG encoding |
+| opencv-python | 5.0.0.93 | Image processing, GrabCut, ORB/template tracking, MOG2 baseline, MJPEG encoding |
 | numpy | 2.4.6 | Vectorised 3-D maths and masking |
 | pyyaml | 6.0.4 | Configuration and recording metadata |
 | pyrealsense2 (optional) | 2.59.2.11152 | Intel RealSense D435 capture, alignment, spatial/temporal filters |
@@ -200,9 +193,9 @@ Exact versions are pinned in `uv.lock`.
 
 ```
 docs/                    pipeline architecture diagrams (pipeline.png, dynamic_tracking.png)
-src/exhibit_guard/       core package (sources, geometry, calibration, artifact, tracker, detection, alarm, logger, baseline2d, app, web_ui)
+src/exhibit_guard/       core package (sources, geometry, artifact, tracker, detection, alarm, logger, baseline2d, app, web_ui)
 src/exhibit_guard/web/   single-page offline Web UI (index.html)
-tools/                   record.py, check_realsense.py, make_marker.py, make_synthetic.py, calibrate_chessboard.py, evaluate.py, sweep.py
+tools/                   record.py, check_realsense.py, make_synthetic.py, evaluate.py, sweep.py
 scenarios/               ground-truth files for synthetic scenarios
 tests/                   unit, Web UI HTTP, and synthetic-scenario tests
 recordings/              recorded sequences (git-ignored)
