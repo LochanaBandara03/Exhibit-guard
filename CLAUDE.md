@@ -4,7 +4,7 @@ Exhibit Guard: a depth-camera alarm for a protected 3-D box (CO4204 mini project
 
 ## Status
 
-Tasks 1, 2, 3 and 4 (software) are done: `config.py`, `geometry.py`, `calibration.py`, `artifact.py`, `sources.py`, `synthetic.py`, `detection.py`, `alarm.py`, `logger.py`, `baseline2d.py`, `app.py` (with markerless RGB-ROI setup wizard and `--mode auto` startup routing), `tools/record.py`, `tools/evaluate.py`, `tools/sweep.py`, `tools/check_realsense.py`, and `tools/make_marker.py`. Remaining: Task 4 clean-install test (T4.6), Task 5 (CI, ruff, report templates), and hardware tasks T-HW1..T-HW6.
+Tasks 1, 2, 3 and 4 (software) are done: `config.py`, `geometry.py` (with depth-occluded 3-D wireframes), `calibration.py`, `artifact.py` (GrabCut + 3rd-% `z_front` projection + `ArtifactReference`), `tracker.py` (hybrid ORB/template/HSV + depth lock + occlusion hold + `home_box` geofence), `sources.py` (RealSense `spatial_filter` + `temporal_filter` + `Default` preset + IR emitter), `synthetic.py`, `detection.py` (static `Guard` + dynamic `DynamicGuard` 3-D Safety Shell), `alarm.py` (`AlarmReason`), `logger.py` (`reason` column + occluded evidence overlays), `baseline2d.py`, `app.py` (markerless RGB-ROI setup wizard, `--mode auto`, `--dynamic` 3-box HUD), `tools/record.py`, `tools/evaluate.py`, `tools/sweep.py`, `tools/check_realsense.py`, and `tools/make_marker.py`. Remaining: Task 4 clean-install test (T4.6), Task 5 (CI, ruff, report templates), and hardware tasks T-HW1..T-HW6. (`115` tests collected.)
 
 ## Commands
 

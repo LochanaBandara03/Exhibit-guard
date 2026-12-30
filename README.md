@@ -4,7 +4,7 @@ A depth-camera museum alarm. It raises an alarm when something enters a protecte
 
 CO4204 Computer Vision and Image Processing · Mini Project A3. Design details are in [plan.md](plan.md).
 
-**Status:** Markerless artifact-first setup wizard, automatic startup routing, RealSense D435 capture, Guard/Headless modes, Event Logger, 2-D MOG2 Baseline, Evaluator, and Parameter Sweep are implemented and tested (`100` unit tests passing). Remaining: CI/ruff/report templates (Task 5) and hardware calibration/testing (T-HW1..T-HW6).
+**Status:** Markerless artifact-first setup wizard, automatic startup routing, RealSense D435 capture with spatial/temporal depth filtering, dynamic RGB-D artifact tracking (`--dynamic`, 3-D Safety Shell, `home_box` geofence), depth-occluded 3-D box wireframes, Guard/Headless modes, Event Logger (`reason` column), 2-D MOG2 Baseline, Evaluator, and Parameter Sweep are implemented and tested (`115` tests collected). Remaining: Task 4 clean-install test (T4.6), Task 5 (CI, ruff, report templates), and hardware calibration/testing (T-HW1..T-HW6).
 
 ---
 
@@ -15,10 +15,11 @@ CO4204 Computer Vision and Image Processing · Mini Project A3. Design details a
 1. **Auto-Routed Setup (`--mode auto`, first run or `--mode setup`)**
    - On startup, checks whether a saved artifact (`config.yaml` with `artifact.configured: true` or non-placeholder `world.source`) and `background.npz` exist. If missing, routes automatically into the 3-stage interactive setup wizard.
    - **Stage 1 — Select Artifact:** Reads aligned 640×480 colour + depth frames (automatically pulling RealSense D435 **factory intrinsics** `K`) and lets you click-and-drag a 2-D ROI box around the artifact on the live RGB feed.
-   - **Stage 2 — Front-Face Extraction & Depth Growth:** Stabilizes depth over `N` static frames (default `30`), refines the foreground mask inside the ROI with depth-seeded RGB `cv2.grabCut` (separating dark/glossy objects from same-depth desks while preserving depth holes), anchors the 3-D front face to the exact 2-D projection at `z_front` (zero pixel shift on RGB), grows the artifact backward into depth (`+Z`), and previews its cyan mask and 3-D bounding box.
-   - **Stage 3 — Object Depth & Safety Margins:** Trackbars (in cm: `Obj Depth cm` growing backward from `z_front`, uniform `Margin cm`, `Side X cm`, `Top Y cm`, `Bottom Y cm` defaulting to `0 cm` so the box stays flush with the desk, and `Depth Z cm`) let you preview both the inner cyan artifact box and outer green 3-D safety box. Saving writes `config.yaml` and `background.npz` and transitions directly into Guard monitoring in `--mode auto`.
+   - **Stage 2 — Front-Face Extraction & Depth Growth:** Stabilizes depth over `N` static frames (default `30`), refines the foreground mask inside the ROI with depth-seeded RGB `cv2.grabCut` (separating dark/glossy objects from same-depth desks while preserving depth holes), anchors the 3-D front face to the exact 2-D projection at the **3rd-percentile** `z_front` (zero pixel shift on RGB, resilient to hollow/concave shapes), grows the artifact backward into depth (`+Z`), and previews its cyan mask and depth-occluded 3-D bounding box.
+   - **Stage 3 — Object Depth, Safety Margins & Save:** Trackbars (in cm: `Obj Depth cm` growing backward from `z_front`, uniform `Margin cm`, `Side X cm`, `Top Y cm`, `Bottom Y cm` defaulting to `0 cm` so the box stays flush with the desk, and `Depth Z cm`) let you preview both the inner cyan artifact box and outer green 3-D safety box with depth occlusion. Saving writes `config.yaml`, `background.npz`, and `artifact_ref.npz` (cropped template, masked HSV histogram, ORB features, and 3-D size for `--dynamic`) and transitions directly into Guard monitoring in `--mode auto`.
 
-2. **Guard Runtime (`--mode auto` / `--mode guard`, ≥30 fps @ 640×480)**
+2. **Static Guard Runtime (`--mode auto` / `--mode guard`, ≥30 fps @ 640×480)**
+   - **RealSense Depth Filtering:** Enables the active IR projector (`emitter_enabled = 1.0`), `Default` visual preset (`1.0`, preserving depth on dark/matte objects), and continuous C++ `rs.spatial_filter` + `rs.temporal_filter` after alignment (`enable_filters=True`).
    - **Startup Verification:** Verifies depth inside the saved artifact region still matches `background.npz` and warns if the camera or artifact shifted.
    - **Depth Clean-up:** converts invalid/zero depth (`0`) to `NaN` and applies a hole-safe `3×3` median filter so depth holes never trigger false positives.
    - **2-D Nearer Filter:** compares each pixel against `bg_median - max(k · bg_std, depth_floor_m)`. Static pixels (including the artifact itself inside its box) are skipped immediately.
@@ -26,7 +27,18 @@ CO4204 Computer Vision and Image Processing · Mini Project A3. Design details a
    - **Blobs & Tracking:** applies morphological opening, connected components, and metric area filtering (cm², using $Z^2 / (f_x f_y)$), then assigns persistent track IDs.
    - **View-Blocked Check:** warns if ≥50% of the projected box ROI is occluded or missing depth.
    - **Alarm State Machine:** timestamp-driven `IDLE → SUSPECT → ALARM → COOLDOWN` (dwell timer suppresses single-frame noise; cooldown prevents duplicate logs).
-   - **Event Logger:** writes `events/events.csv` and saves `<id>_color.jpg` (with wireframe) and `<id>_depth.png` per alarm.
+   - **Event Logger & Depth-Occluded Overlays:** writes `events/events.csv` (with `reason`) and saves `<id>_color.jpg` (with depth-occluded 3-D wireframes) and `<id>_depth.png` per alarm.
+
+3. **Dynamic Guard Runtime (`--dynamic`, ≥25 fps @ 640×480)**
+
+   ![Dynamic Tracking & 3-D Safety Shell](docs/dynamic_tracking.png)
+
+   - **Hybrid RGB-D Artifact Tracker (`tracker.py`):** Tracks the registered artifact using `artifact_ref.npz` via ORB matching + template silhouette verification + masked `TM_SQDIFF_NORMED` / HSV Bhattacharyya fallback (works for both textured and solid-colour objects).
+   - **Concave-Safe Front Depth Lock:** Samples the inner 85% of the tracked box and locks `z_front` to the 3rd percentile of consistent depths, keeping curved/hollow fronts inside the exclusion box.
+   - **Occlusion Hold (Anti-Hijack):** When a closer hand/object covers ≥45% of the artifact front, freezes the tracked box in `OCCLUDED` state so the intruder cannot hijack the tracker and instead triggers `INTRUSION`.
+   - **3-D Safety Shell (`DynamicGuard`):** Replaces static pixel subtraction with $\mathcal{V}_{\text{safety}}(t) \setminus \mathcal{V}_{\text{artifact, padded}}(t)$ inside the projected 2-D hull so moving the artifact or camera produces zero false alarms while any strange object inside the moving box triggers `ALARM: INTRUSION`.
+   - **Home-Zone Geofence (`home_box`):** Flags `ALARM: OUT_OF_ZONE` if the artifact leaves the original Setup safety box (configurable via `tracking.home_margin_m` and `tracking.home_rule`), or `ALARM: ARTIFACT_LOST` if unrecovered past `lost_timeout_s`.
+   - **Depth-Occluded 3-Box HUD:** `geometry.draw_box_wireframe(..., depth_m=...)` hides wireframe segments lying behind the artifact or closer foreground objects across all three boxes (**Grey** `home_box`, **Cyan** tracked artifact, **Green/Yellow/Red** moving safety box).
 
 ---
 
@@ -125,10 +137,11 @@ uv run python tools/sweep.py --out-dir report
 
 ## Outputs
 
-- `config.yaml` — intrinsics, `T_world_cam`, saved `artifact` bounds + `margins`, final 3-D safety `box`, and detection thresholds.
-- `background.npz` — learned per-pixel depth median & std (auto-loaded by Guard mode when present).
-- `events/events.csv` — `id, start_s, end_s, duration_s, area_cm2, nearest_x_m, nearest_y_m, nearest_z_m`.
-- `events/<id>_color.jpg` & `events/<id>_depth.png` — triggering colour frame (with box overlay) and 16-bit depth frame.
+- `config.yaml` — intrinsics, `T_world_cam`, saved `artifact` bounds + `margins`, final 3-D safety `box`, detection thresholds, and optional `tracking` settings (`enabled`, `home_margin_m`, `home_rule`, `artifact_pad_m`, `lost_timeout_s`).
+- `background.npz` — learned per-pixel depth median & std (auto-loaded by static Guard mode when present).
+- `artifact_ref.npz` — saved cropped RGB template, GrabCut mask, 16×16 masked HSV histogram, ORB keypoints/descriptors, 3-D size, and initial front depth (used by `--dynamic`).
+- `events/events.csv` — `id, start_s, end_s, duration_s, area_cm2, nearest_x_m, nearest_y_m, nearest_z_m, reason`.
+- `events/<id>_color.jpg` & `events/<id>_depth.png` — triggering colour frame (with depth-occluded 3-D box overlay; includes grey `home_box` in `--dynamic`) and 16-bit depth frame.
 
 ---
 
@@ -146,7 +159,7 @@ Exact versions are pinned in `uv.lock`.
 
 | Library | Version | Used for |
 |---|---|---|
-| opencv-python | 5.0.0.93 | Image processing, ArUco markers, display |
+| opencv-python | 5.0.0.93 | Image processing, GrabCut, ORB/template tracking, ArUco markers, display |
 | numpy | 2.4.6 | Vectorised 3-D maths and masking |
 | pyyaml | 6.0.4 | Configuration and recording metadata |
 | pyrealsense2 (optional) | 2.59.2.11152 | Intel RealSense D435 capture & alignment |
@@ -157,8 +170,8 @@ Exact versions are pinned in `uv.lock`.
 ## Layout
 
 ```
-docs/                pipeline architecture diagram (pipeline.png)
-src/exhibit_guard/   core package (sources, geometry, calibration, detection, alarm, logger, app)
+docs/                pipeline architecture diagrams (pipeline.png, dynamic_tracking.png)
+src/exhibit_guard/   core package (sources, geometry, calibration, artifact, tracker, detection, alarm, logger, baseline2d, app)
 tools/               record.py, check_realsense.py, make_marker.py, make_synthetic.py, calibrate_chessboard.py, evaluate.py
 scenarios/           ground-truth files for synthetic scenarios
 tests/               unit and synthetic-scenario tests
