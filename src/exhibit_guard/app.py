@@ -190,8 +190,9 @@ def run_headless_setup(
     roi_px: tuple[int, int, int, int],
     margins: config.Margins,
     learn_frames: int = 30,
+    object_depth_cm: float | None = None,
 ) -> config.Config:
-    """Non-interactive Step 1 setup: stabilize depth, extract 3-D artifact from ROI, save config & background."""
+    """Non-interactive Step 1 setup: stabilize depth, extract front-anchored 3-D artifact, save config & background."""
     cfg = _sync_intrinsics(cfg, source)
     bg_model = BackgroundModel(target_frames=learn_frames)
     last_color = None
@@ -210,13 +211,14 @@ def run_headless_setup(
         else:
             raise artifact.ArtifactExtractionError("source ended before capturing any frames for setup")
 
+    obj_depth_m = None if object_depth_cm is None else object_depth_cm / 100.0
     extracted = artifact.extract_artifact_from_roi(
         bg_model.median,
         roi_px,
         cfg.intrinsics.matrix(),
         color_bgr=last_color,
         margins=margins,
-        table_clearance_m=cfg.detection.box_margin_m,
+        object_depth_m=obj_depth_m,
     )
     cfg = replace(
         cfg,
@@ -249,8 +251,8 @@ def _noop(_val: int) -> None:
     pass
 
 
-def _clamp_trackbar_cm(val_m: float) -> int:
-    return max(2, min(100, int(round(val_m * 100.0))))
+def _clamp_trackbar_cm(val_m: float, lo: int = 1, hi: int = 100) -> int:
+    return max(lo, min(hi, int(round(val_m * 100.0))))
 
 
 def run_setup(
@@ -260,8 +262,9 @@ def run_setup(
     bg_path: Path,
     default_margin_cm: float = 10.0,
     learn_frames: int = 30,
+    object_depth_cm: float | None = None,
 ) -> tuple[config.Config, bool]:
-    """Interactive 3-stage Setup Wizard: Select ROI -> Extract 3-D Artifact -> Set Safety Margins."""
+    """Interactive 3-stage Setup Wizard: Select ROI -> Extract 3-D Artifact -> Set Depth & Safety Margins."""
     cfg = _sync_intrinsics(cfg, source)
     bg_model = BackgroundModel(target_frames=learn_frames)
 
@@ -269,7 +272,7 @@ def run_setup(
     status_msg = "Step 1/3: Drag box around artifact | ENTER/SPACE: confirm | R: reset | Q: quit"
     extracted: artifact.ArtifactExtraction | None = None
     trackbars_created = False
-    last_uniform_cm = max(2, min(100, int(round(default_margin_cm))))
+    last_uniform_cm = max(0, min(100, int(round(default_margin_cm))))
 
     # Mouse ROI drag state (in RGB panel coordinates).
     drag_state = {
@@ -303,32 +306,34 @@ def run_setup(
 
     def _ensure_margin_trackbars() -> None:
         nonlocal trackbars_created, last_uniform_cm
-        if trackbars_created:
+        if trackbars_created or extracted is None:
             return
-        init = max(2, min(100, int(round(default_margin_cm))))
+        init = max(1, min(100, int(round(default_margin_cm))))
+        init_depth = _clamp_trackbar_cm(extracted.artifact.size[2], lo=3, hi=150)
         last_uniform_cm = init
-        cv2.createTrackbar("Uniform cm", WINDOW_NAME, init, 100, _noop)
+        cv2.createTrackbar("Obj Depth cm", WINDOW_NAME, init_depth, 150, _noop)
+        cv2.createTrackbar("Margin cm", WINDOW_NAME, init, 100, _noop)
         cv2.createTrackbar("Side X cm", WINDOW_NAME, init, 100, _noop)
-        cv2.createTrackbar("Depth Y cm", WINDOW_NAME, init, 100, _noop)
-        cv2.createTrackbar("Top Z cm", WINDOW_NAME, init, 100, _noop)
+        cv2.createTrackbar("Vert Y cm", WINDOW_NAME, init, 100, _noop)
+        cv2.createTrackbar("Depth Z cm", WINDOW_NAME, init, 100, _noop)
         trackbars_created = True
 
-    def _read_margins() -> config.Margins:
+    def _read_depth_and_margins() -> tuple[float, config.Margins]:
         nonlocal last_uniform_cm
-        uni = max(2, cv2.getTrackbarPos("Uniform cm", WINDOW_NAME))
+        obj_depth_cm_val = max(3, cv2.getTrackbarPos("Obj Depth cm", WINDOW_NAME))
+        uni = max(1, cv2.getTrackbarPos("Margin cm", WINDOW_NAME))
         if uni != last_uniform_cm:
             last_uniform_cm = uni
             cv2.setTrackbarPos("Side X cm", WINDOW_NAME, uni)
-            cv2.setTrackbarPos("Depth Y cm", WINDOW_NAME, uni)
-            cv2.setTrackbarPos("Top Z cm", WINDOW_NAME, uni)
-        sx_cm = max(2, cv2.getTrackbarPos("Side X cm", WINDOW_NAME))
-        sy_cm = max(2, cv2.getTrackbarPos("Depth Y cm", WINDOW_NAME))
-        tz_cm = max(2, cv2.getTrackbarPos("Top Z cm", WINDOW_NAME))
-        return config.Margins(
-            side_x_m=sx_cm / 100.0,
-            depth_y_m=sy_cm / 100.0,
-            top_z_m=tz_cm / 100.0,
-            bottom_z_m=0.0,
+            cv2.setTrackbarPos("Vert Y cm", WINDOW_NAME, uni)
+            cv2.setTrackbarPos("Depth Z cm", WINDOW_NAME, uni)
+        sx_cm = max(1, cv2.getTrackbarPos("Side X cm", WINDOW_NAME))
+        vy_cm = max(1, cv2.getTrackbarPos("Vert Y cm", WINDOW_NAME))
+        dz_cm = max(1, cv2.getTrackbarPos("Depth Z cm", WINDOW_NAME))
+        return obj_depth_cm_val / 100.0, config.Margins(
+            left_right_m=sx_cm / 100.0,
+            top_bottom_m=vy_cm / 100.0,
+            front_back_m=dz_cm / 100.0,
         )
 
     cv2.namedWindow(WINDOW_NAME)
@@ -373,14 +378,17 @@ def run_setup(
                     if bg_model.is_ready and drag_state["roi"] is not None:
                         try:
                             m0 = default_margin_cm / 100.0
-                            init_margins = config.Margins(side_x_m=m0, depth_y_m=m0, top_z_m=m0, bottom_z_m=0.0)
+                            init_margins = config.Margins(
+                                left_right_m=m0, top_bottom_m=m0, front_back_m=m0
+                            )
+                            obj_depth_m = None if object_depth_cm is None else object_depth_cm / 100.0
                             extracted = artifact.extract_artifact_from_roi(
                                 bg_model.median,
                                 drag_state["roi"],
                                 K,
                                 color_bgr=frame.color,
                                 margins=init_margins,
-                                table_clearance_m=cfg.detection.box_margin_m,
+                                object_depth_m=obj_depth_m,
                             )
                             ax, ay, az = extracted.artifact.size
                             status_msg = (
@@ -400,15 +408,11 @@ def run_setup(
 
             elif stage == "MARGINS" and extracted is not None:
                 _ensure_margin_trackbars()
-                margins = _read_margins()
-                safety_box = artifact.compute_safety_box(
-                    extracted.artifact,
-                    margins=margins,
-                    world_source=extracted.world.source,
-                    table_clearance_m=cfg.detection.box_margin_m,
-                )
+                obj_depth_m, margins = _read_depth_and_margins()
+                grown_artifact = artifact.with_object_depth(extracted.artifact, obj_depth_m)
+                safety_box = artifact.compute_safety_box(grown_artifact, margins=margins)
                 T = extracted.world.matrix()
-                art_box = geometry.Box(centre=extracted.artifact.centre, size=extracted.artifact.size, yaw=0.0)
+                art_box = geometry.Box(centre=grown_artifact.centre, size=grown_artifact.size, yaw=0.0)
                 outer_box = geometry.Box(centre=safety_box.centre, size=safety_box.size, yaw=0.0)
                 geometry.draw_box_wireframe(vis, art_box, T, K, color=CYAN_BGR, thickness=2)
                 geometry.draw_box_wireframe(vis, outer_box, T, K, color=GREEN_BGR, thickness=2)
@@ -454,20 +458,16 @@ def run_setup(
                     stage = "SELECT_ROI"
                     status_msg = "Step 1/3: Drag box around artifact | ENTER/SPACE: confirm | R: reset | Q: quit"
                 elif key == ord("["):
-                    new_u = max(2, _clamp_trackbar_cm(cv2.getTrackbarPos("Uniform cm", WINDOW_NAME) / 100.0) - 1)
-                    cv2.setTrackbarPos("Uniform cm", WINDOW_NAME, new_u)
+                    new_u = max(1, cv2.getTrackbarPos("Margin cm", WINDOW_NAME) - 1)
+                    cv2.setTrackbarPos("Margin cm", WINDOW_NAME, new_u)
                 elif key == ord("]"):
-                    new_u = min(100, _clamp_trackbar_cm(cv2.getTrackbarPos("Uniform cm", WINDOW_NAME) / 100.0) + 1)
-                    cv2.setTrackbarPos("Uniform cm", WINDOW_NAME, new_u)
+                    new_u = min(100, cv2.getTrackbarPos("Margin cm", WINDOW_NAME) + 1)
+                    cv2.setTrackbarPos("Margin cm", WINDOW_NAME, new_u)
                 elif key in (ord("s"), 13):
-                    margins = _read_margins()
-                    safety_box = artifact.compute_safety_box(
-                        extracted.artifact,
-                        margins=margins,
-                        world_source=extracted.world.source,
-                        table_clearance_m=cfg.detection.box_margin_m,
-                    )
-                    updated_artifact = replace(extracted.artifact, margins=margins)
+                    obj_depth_m, margins = _read_depth_and_margins()
+                    grown_artifact = artifact.with_object_depth(extracted.artifact, obj_depth_m)
+                    safety_box = artifact.compute_safety_box(grown_artifact, margins=margins)
+                    updated_artifact = replace(grown_artifact, margins=margins)
                     cfg = replace(cfg, world=extracted.world, artifact=updated_artifact, box=safety_box)
                     cfg_path.parent.mkdir(parents=True, exist_ok=True)
                     bg_path.parent.mkdir(parents=True, exist_ok=True)
@@ -492,6 +492,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--background", type=Path, default=None, help="path to background.npz (defaults next to config)")
     parser.add_argument("--events-dir", type=Path, default=DEFAULT_EVENTS_DIR)
     parser.add_argument("--margin-cm", type=float, default=10.0, help="default safety margin around artifact in centimetres")
+    parser.add_argument(
+        "--object-depth-cm",
+        type=float,
+        default=None,
+        help="override artifact thickness growing into depth (+Z) from its front face in cm",
+    )
     parser.add_argument("--roi", type=str, default=None, help="x,y,w,h pixel ROI on RGB frame for non-interactive setup")
     parser.add_argument("--marker-size", type=float, default=0.10, help="(deprecated) ArUco marker side length in metres")
     parser.add_argument("--marker-id", type=int, default=None, help="(deprecated) ArUco marker ID")
@@ -513,9 +519,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.margin_cm < 0:
         print("ERROR: --margin-cm must be non-negative", file=sys.stderr)
         return 2
+    if args.object_depth_cm is not None and args.object_depth_cm <= 0:
+        print("ERROR: --object-depth-cm must be positive", file=sys.stderr)
+        return 2
 
     m = args.margin_cm / 100.0
-    default_margins = config.Margins(side_x_m=m, depth_y_m=m, top_z_m=m, bottom_z_m=0.0)
+    default_margins = config.Margins(left_right_m=m, top_bottom_m=m, front_back_m=m)
 
     print(f"Exhibit Guard {__version__} | OpenCV {cv2.__version__}, NumPy {np.__version__}")
     cfg = config.load(args.config)
@@ -540,6 +549,7 @@ def main(argv: list[str] | None = None) -> int:
                     roi_px=roi_px,
                     margins=default_margins,
                     learn_frames=args.learn_frames,
+                    object_depth_cm=args.object_depth_cm,
                 )
             elif args.no_display:
                 print("ERROR: setup mode requires a display window (or --roi x,y,w,h)", file=sys.stderr)
@@ -552,6 +562,7 @@ def main(argv: list[str] | None = None) -> int:
                     bg_path,
                     default_margin_cm=args.margin_cm,
                     learn_frames=args.learn_frames,
+                    object_depth_cm=args.object_depth_cm,
                 )
         elif args.mode == "auto":
             if not config.has_saved_artifact(cfg, bg_path):
@@ -565,6 +576,7 @@ def main(argv: list[str] | None = None) -> int:
                         roi_px=roi_px,
                         margins=default_margins,
                         learn_frames=args.learn_frames,
+                        object_depth_cm=args.object_depth_cm,
                     )
                     saved = True
                 elif args.no_display:
@@ -581,6 +593,7 @@ def main(argv: list[str] | None = None) -> int:
                         bg_path,
                         default_margin_cm=args.margin_cm,
                         learn_frames=args.learn_frames,
+                        object_depth_cm=args.object_depth_cm,
                     )
                 if not saved:
                     print("Setup cancelled before saving; exiting.")

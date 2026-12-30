@@ -15,8 +15,8 @@ CO4204 Computer Vision and Image Processing · Mini Project A3. Design details a
 1. **Auto-Routed Setup (`--mode auto`, first run or `--mode setup`)**
    - On startup, checks whether a saved artifact (`config.yaml` with `artifact.configured: true` or non-placeholder `world.source`) and `background.npz` exist. If missing, routes automatically into the 3-stage interactive setup wizard.
    - **Stage 1 — Select Artifact:** Reads aligned 640×480 colour + depth frames (automatically pulling RealSense D435 **factory intrinsics** `K`) and lets you click-and-drag a 2-D ROI box around the artifact on the live RGB feed.
-   - **Stage 2 — Foreground 3-D Extraction:** Stabilizes depth over `N` static frames (default `30`), fits and removes the supporting table plane via deterministic RANSAC (`world.source: auto_plane`, falling back to `camera` when free-hanging), isolates the foreground artifact cluster in 3-D, and previews its cyan mask and 3-D bounding box.
-   - **Stage 3 — Safety Margins & Save:** Trackbars (in cm: `Uniform`, `Side X`, `Depth Y`, `Top Z`) expand the artifact bounds into the green 3-D safety box (clamped clear of the tabletop). Saving writes `config.yaml` and `background.npz` and transitions directly into Guard monitoring in `--mode auto`.
+   - **Stage 2 — Front-Face Extraction & Depth Growth:** Stabilizes depth over `N` static frames (default `30`), isolates the visible foreground face inside the ROI in pure camera 3-D coordinates (`world.source: camera`, `T_world_cam = I`), anchors the artifact at its visible front face (`z_front`), grows it backward into depth (`+Z`), and previews its cyan mask and 3-D bounding box.
+   - **Stage 3 — Object Depth & Safety Margins:** Trackbars (in cm: `Obj Depth cm` growing backward from the front face, uniform `Margin cm`, and per-axis `Side X cm`, `Vert Y cm`, `Depth Z cm`) let you preview both the inner cyan artifact box and outer green 3-D safety box. Saving writes `config.yaml` and `background.npz` and transitions directly into Guard monitoring in `--mode auto`.
 
 2. **Guard Runtime (`--mode auto` / `--mode guard`, ≥30 fps @ 640×480)**
    - **Startup Verification:** Verifies depth inside the saved artifact region still matches `background.npz` and warns if the camera or artifact shifted.
@@ -46,7 +46,7 @@ uv sync --extra realsense
 
 ## RealSense D435 Hardware Setup
 
-Mount the D435 on a tripod **0.6–1.5 m** in front of the exhibit, looking down at roughly **30°–45°**. Neither chessboard calibration nor a printed ArUco marker is required for the default markerless workflow.
+Place the D435 on a tripod facing the exhibit within its accurate working range (roughly **0.6–1.5 m**). Neither chessboard calibration, printed ArUco markers, nor table-plane calibration is required — Exhibit Guard works directly in the camera's aligned 3-D metric coordinate frame (`X` right, `Y` down, `Z` depth away from the camera).
 
 ### 1. Run Exhibit Guard (`--mode auto`, default)
 ```bash
@@ -54,8 +54,8 @@ uv run --extra realsense exhibit-guard --source realsense
 ```
 - **First run (no saved artifact / `background.npz`):** Automatically launches the 3-stage Setup Wizard:
   1. **Select Artifact:** Click and drag a 2-D box around the artifact on the live RGB feed (`Enter`/`Space` to confirm, `R` to redraw).
-  2. **Extract Foreground 3-D Artifact:** Hold the scene still while 30 depth frames stabilize (~1 s). Review the cyan foreground mask and 3-D bounding box (`Enter`/`Space` to continue, `R` to reselect).
-  3. **Set Safety Margins:** Adjust the `Uniform cm`, `Side X cm`, `Depth Y cm`, and `Top Z cm` trackbars (or `[` / `]` keys for ±1 cm) while previewing both the inner cyan artifact box and outer green safety box. Press **`S`** or **`Enter`** to save `config.yaml` and `background.npz` and transition directly into continuous Guard monitoring.
+  2. **Extract Front Face:** Hold the scene still while 30 depth frames stabilize (~1 s). Review the cyan foreground mask and front-anchored 3-D bounding box (`Enter`/`Space` to continue, `R` to reselect).
+  3. **Adjust Object Depth & Safety Margins:** Adjust `Obj Depth cm` (grows the cyan artifact box backward into depth from its measured front face) and `Margin cm` / `Side X cm` / `Vert Y cm` / `Depth Z cm` (or `[` / `]` keys for ±1 cm) while previewing both the inner cyan artifact box and outer green safety box. Press **`S`** or **`Enter`** to save `config.yaml` and `background.npz` and transition directly into continuous Guard monitoring.
 - **Subsequent runs:** Automatically loads the saved artifact, verifies its depth presence, and enters continuous 3-D Guard monitoring.
 - Press **`b`** during monitoring to re-learn the background; **`q`** or **`Esc`** to quit. Add `--no-display` for headless operation or `--no-beep` to mute the alarm sound.
 

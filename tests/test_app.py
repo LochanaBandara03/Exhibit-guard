@@ -87,7 +87,6 @@ def test_auto_mode_without_saved_artifact_fails_cleanly_when_headless(tmp_path, 
 def test_setup_with_roi_then_auto_mode_monitors_3d_box(tmp_path, capsys):
     cfg_path = tmp_path / "config.yaml"
     base_cfg = config.load(config.DEFAULT_PATH)
-    # Use a 15 mm floor to match synthetic stereo depth noise at 1.5 m (see test_detection.py).
     base_det = config.Detection(
         background_k=base_cfg.detection.background_k,
         depth_floor_m=0.015,
@@ -109,33 +108,53 @@ def test_setup_with_roi_then_auto_mode_monitors_3d_box(tmp_path, capsys):
     bg_path = tmp_path / "background.npz"
     events_dir = tmp_path / "events"
 
-    exhibit = geometry.Box(centre=(0.0, 0.0, 0.10), size=(0.20, 0.20, 0.20), yaw=0.0)
-    pix = geometry.project_points(
-        exhibit.corners(),
-        synthetic.SYNTHETIC_T_WORLD_CAM,
-        synthetic.SYNTHETIC_INTRINSICS.matrix(),
-    )
-    pad = 25
-    x0 = max(0, int(np.floor(pix[:, 0].min())) - pad)
-    y0 = max(0, int(np.floor(pix[:, 1].min())) - pad)
-    x1 = min(synthetic.WIDTH, int(np.ceil(pix[:, 0].max())) + pad)
-    y1 = min(synthetic.HEIGHT, int(np.ceil(pix[:, 1].max())) + pad)
-    roi_str = f"{x0},{y0},{x1 - x0},{y1 - y0}"
+    intr = config.Intrinsics(fx=600.0, fy=600.0, cx=320.0, cy=240.0, width=640, height=480, source="factory")
+    base_depth = np.full((480, 640), 2.4, dtype=np.float64)
+    base_depth[172:308, 265:375] = 1.10
+    color = np.zeros((480, 640, 3), dtype=np.uint8)
+
+    def _write_rec(folder, frames):
+        writer = RecordingWriter(folder, intr, fps=10.0, origin="test", T_world_cam=np.eye(4))
+        for i, d in enumerate(frames):
+            writer.write(Frame(color=color, depth_m=d, timestamp=i * 0.1))
+        writer.close()
+
+    setup_rec = tmp_path / "setup_rec"
+    _write_rec(setup_rec, [base_depth for _ in range(5)])
+
+    behind_frames = []
+    for i in range(12):
+        d = base_depth.copy()
+        c0 = 100 + i * 35
+        c1 = min(640, c0 + 90)
+        mask = np.zeros_like(d, dtype=bool)
+        mask[80:400, c0:c1] = True
+        d[mask & (d > 1.85)] = 1.85
+        behind_frames.append(d)
+    behind_rec = tmp_path / "behind_rec"
+    _write_rec(behind_rec, behind_frames)
+
+    intrude_frames = []
+    for i in range(12):
+        d = base_depth.copy()
+        if 2 <= i <= 8:
+            d[200:260, 340:410] = 1.05
+        intrude_frames.append(d)
+    intrude_rec = tmp_path / "intrude_rec"
+    _write_rec(intrude_rec, intrude_frames)
 
     rc_setup = app.main(
         [
             "--mode",
             "setup",
             "--source",
-            "synthetic",
-            "--scenario",
-            "empty",
+            str(setup_rec),
             "--roi",
-            roi_str,
+            "240,150,160,180",
             "--margin-cm",
-            "15",
+            "10",
             "--learn-frames",
-            "5",
+            "4",
             "--config",
             str(cfg_path),
             "--background",
@@ -146,6 +165,7 @@ def test_setup_with_roi_then_auto_mode_monitors_3d_box(tmp_path, capsys):
     assert rc_setup == 0
     saved_cfg = config.load(cfg_path)
     assert saved_cfg.artifact.configured is True
+    assert saved_cfg.world.source == "camera"
     assert bg_path.exists()
     capsys.readouterr()
 
@@ -154,11 +174,7 @@ def test_setup_with_roi_then_auto_mode_monitors_3d_box(tmp_path, capsys):
             "--mode",
             "auto",
             "--source",
-            "synthetic",
-            "--scenario",
-            "walk_behind",
-            "--max-frames",
-            "60",
+            str(behind_rec),
             "--config",
             str(cfg_path),
             "--background",
@@ -171,16 +187,15 @@ def test_setup_with_roi_then_auto_mode_monitors_3d_box(tmp_path, capsys):
     )
     assert rc_behind == 0
     out_behind = capsys.readouterr().out
+    assert "Artifact verified" in out_behind
     assert "0 alarm(s)" in out_behind
 
-    rc_poke = app.main(
+    rc_intrude = app.main(
         [
             "--mode",
             "auto",
             "--source",
-            "synthetic",
-            "--scenario",
-            "poke_side",
+            str(intrude_rec),
             "--config",
             str(cfg_path),
             "--background",
@@ -191,5 +206,5 @@ def test_setup_with_roi_then_auto_mode_monitors_3d_box(tmp_path, capsys):
             "--no-beep",
         ]
     )
-    assert rc_poke == 0
+    assert rc_intrude == 0
     assert (events_dir / "events.csv").exists()
