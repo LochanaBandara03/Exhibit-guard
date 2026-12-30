@@ -9,8 +9,15 @@ import cv2
 import numpy as np
 
 from exhibit_guard import __version__, artifact, config, geometry, synthetic
-from exhibit_guard.alarm import AlarmState
-from exhibit_guard.detection import BackgroundModel, Guard, GuardResult, clean_depth, effective_safety_box
+from exhibit_guard.alarm import AlarmReason, AlarmState
+from exhibit_guard.detection import (
+    BackgroundModel,
+    DynamicGuard,
+    Guard,
+    GuardResult,
+    clean_depth,
+    effective_safety_box,
+)
 from exhibit_guard.logger import DEFAULT_EVENTS_DIR, EventLogger
 from exhibit_guard.sources import CameraError, EndOfSource, PlaybackSource, RealSenseSource
 
@@ -18,6 +25,11 @@ WINDOW_NAME = "Exhibit Guard"
 CYAN_BGR = (255, 220, 0)
 YELLOW_BGR = (0, 255, 255)
 GREEN_BGR = (0, 255, 0)
+GREY_BGR = (200, 200, 200)
+
+
+def _ref_path_for(cfg_path: Path) -> Path:
+    return cfg_path.with_name("artifact_ref.npz")
 
 
 def _beep() -> None:
@@ -67,7 +79,7 @@ def _parse_roi(value: str) -> tuple[int, int, int, int]:
 
 def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Config, res: GuardResult) -> np.ndarray:
     vis = frame_color.copy()
-    box = effective_safety_box(cfg)
+    box = res.active_safety_box if res.active_safety_box is not None else effective_safety_box(cfg)
     box_color = GREEN_BGR
     if res.state == AlarmState.SUSPECT:
         box_color = YELLOW_BGR
@@ -75,8 +87,11 @@ def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Co
         box_color = (0, 0, 255)
     T = cfg.world.matrix()
     K = cfg.intrinsics.matrix()
-    if cfg.artifact.configured:
-        art_box = geometry.Box(centre=cfg.artifact.centre, size=cfg.artifact.size, yaw=0.0)
+    if res.home_box is not None:
+        geometry.draw_box_wireframe(vis, res.home_box, T, K, color=GREY_BGR, thickness=1)
+    tracked_art = res.tracked_artifact if res.tracked_artifact is not None else (cfg.artifact if cfg.artifact.configured else None)
+    if tracked_art is not None:
+        art_box = geometry.Box(centre=tracked_art.centre, size=tracked_art.size, yaw=0.0)
         geometry.draw_box_wireframe(vis, art_box, T, K, color=CYAN_BGR, thickness=1)
     geometry.draw_box_wireframe(vis, box, T, K, color=box_color, thickness=2)
 
@@ -97,7 +112,8 @@ def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Co
         status = f"LEARNING BG {int(res.bg_progress * 100)}%"
         status_color = (255, 200, 0)
     elif res.state == AlarmState.ALARM:
-        status = "ALARM!"
+        reason_lbl = res.alarm_reason.value.upper().replace("_", " ") if res.alarm_reason != AlarmReason.NONE else "INTRUSION"
+        status = f"ALARM: {reason_lbl}!"
         status_color = (0, 0, 255)
         cv2.rectangle(vis, (0, 0), (vis.shape[1] - 1, 45), (0, 0, 200), -1)
     else:
@@ -109,13 +125,20 @@ def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Co
         status,
         (12, 30),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.85,
+        0.82,
         (255, 255, 255) if res.state == AlarmState.ALARM else status_color,
         2,
     )
-    if res.view_blocked:
+    if res.track_status is not None:
+        trk_color = GREEN_BGR if res.track_status == "TRACKING" and res.in_home_zone else (0, 140, 255)
+        trk_txt = f"TRACK: {res.track_status} ({int(res.track_confidence * 100)}%)"
+        if not res.in_home_zone:
+            trk_txt += " | OUT OF ZONE"
+        cv2.putText(vis, trk_txt, (12, 62), cv2.FONT_HERSHEY_SIMPLEX, 0.58, trk_color, 2)
+    elif res.view_blocked:
         cv2.putText(vis, "VIEW BLOCKED", (12, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 140, 255), 2)
-    cv2.putText(vis, "B: re-learn BG | Q: quit", (12, vis.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (220, 220, 220), 1)
+    hint = "Q: quit" if res.track_status is not None else "B: re-learn BG | Q: quit"
+    cv2.putText(vis, hint, (12, vis.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (220, 220, 220), 1)
     return np.hstack([vis, _colorize_depth(depth_m)])
 
 
@@ -129,11 +152,25 @@ def run_guard(
     beep: bool = True,
     max_frames: int | None = None,
     verify_startup: bool = True,
+    dynamic: bool = False,
+    ref_path: Path | None = None,
 ) -> int:
-    """Run Guard mode over any DepthSource; returns number of alarms triggered."""
+    """Run Guard mode (static or dynamic tracking) over any DepthSource; returns number of alarms triggered."""
     cfg = _sync_intrinsics(cfg, source)
-    bg_model = BackgroundModel.load(bg_path) if bg_path.exists() else None
-    guard = Guard(cfg, bg_model=bg_model, learn_frames=learn_frames)
+    use_dynamic = bool(dynamic or cfg.tracking.enabled)
+    bg_model = None
+    if use_dynamic:
+        chosen_ref = ref_path if ref_path is not None else _ref_path_for(config.DEFAULT_PATH)
+        if not chosen_ref.exists():
+            raise FileNotFoundError(
+                f"no artifact reference found at {chosen_ref}; run --mode setup once to save artifact_ref.npz"
+            )
+        ref = artifact.load_artifact_reference(chosen_ref)
+        guard = DynamicGuard(cfg, ref)
+        print(f"Dynamic tracking active (ref={chosen_ref.name}, home_rule={cfg.tracking.home_rule}).")
+    else:
+        bg_model = BackgroundModel.load(bg_path) if bg_path.exists() else None
+        guard = Guard(cfg, bg_model=bg_model, learn_frames=learn_frames)
     logger = EventLogger(events_dir=events_dir)
     alarms = 0
     frames = 0
@@ -149,7 +186,7 @@ def run_guard(
             frames += 1
             last_ts = frame.timestamp
 
-            if not verified and verify_startup and bg_model is not None:
+            if not use_dynamic and not verified and verify_startup and bg_model is not None:
                 verified = True
                 if cfg.artifact.configured or cfg.world.source != "placeholder":
                     ok, ratio = artifact.verify_artifact_present(clean_depth(frame.depth_m), cfg, bg_model)
@@ -173,7 +210,7 @@ def run_guard(
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), 27):
                     break
-                if key == ord("b"):
+                if key == ord("b") and not use_dynamic:
                     guard.reset_background()
     finally:
         logger.close(last_ts)
@@ -230,10 +267,14 @@ def run_headless_setup(
     bg_path.parent.mkdir(parents=True, exist_ok=True)
     config.save(cfg, cfg_path)
     bg_model.save(bg_path)
+    ref_path = _ref_path_for(cfg_path)
+    if last_color is not None:
+        ref = artifact.build_artifact_reference(last_color, extracted, artifact_override=extracted.artifact)
+        artifact.save_artifact_reference(ref, ref_path)
     sx, sy, sz = extracted.artifact.size
     print(
         f"Saved artifact ({sx * 100:.1f} x {sy * 100:.1f} x {sz * 100:.1f} cm, "
-        f"world={extracted.world.source}) to {cfg_path.name} and {bg_path.name}"
+        f"world={extracted.world.source}) to {cfg_path.name}, {bg_path.name} and {ref_path.name}"
     )
     return cfg
 
@@ -476,6 +517,8 @@ def run_setup(
                     bg_path.parent.mkdir(parents=True, exist_ok=True)
                     config.save(cfg, cfg_path)
                     bg_model.save(bg_path)
+                    ref = artifact.build_artifact_reference(frame.color, extracted, artifact_override=updated_artifact)
+                    artifact.save_artifact_reference(ref, _ref_path_for(cfg_path))
                     saved = True
                     break
     finally:
@@ -509,6 +552,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-display", action="store_true", help="run headlessly without OpenCV windows")
     parser.add_argument("--no-beep", action="store_true", help="disable audible alarm beep")
     parser.add_argument("--realtime", action="store_true", help="play back recordings in real time")
+    parser.add_argument(
+        "--dynamic",
+        action="store_true",
+        help="enable dynamic RGB-D artifact tracking and moving 3-D safety box",
+    )
     args = parser.parse_args(argv)
 
     roi_px: tuple[int, int, int, int] | None = None
@@ -611,6 +659,8 @@ def main(argv: list[str] | None = None) -> int:
                 display=not args.no_display,
                 beep=not args.no_beep,
                 max_frames=args.max_frames,
+                dynamic=args.dynamic,
+                ref_path=_ref_path_for(args.config),
             )
             print(f"Guard finished: {alarms} alarm(s) triggered.")
         else:
@@ -623,9 +673,11 @@ def main(argv: list[str] | None = None) -> int:
                 display=not args.no_display,
                 beep=not args.no_beep,
                 max_frames=args.max_frames,
+                dynamic=args.dynamic,
+                ref_path=_ref_path_for(args.config),
             )
             print(f"Guard finished: {alarms} alarm(s) triggered.")
-    except artifact.ArtifactExtractionError as err:
+    except (artifact.ArtifactExtractionError, FileNotFoundError) as err:
         print(f"ERROR: {err}", file=sys.stderr)
         return 1
     finally:

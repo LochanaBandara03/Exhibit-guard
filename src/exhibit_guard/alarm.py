@@ -11,6 +11,13 @@ class AlarmState(str, Enum):
     COOLDOWN = "COOLDOWN"
 
 
+class AlarmReason(str, Enum):
+    NONE = "none"
+    INTRUSION = "intrusion"
+    OUT_OF_ZONE = "out_of_zone"
+    ARTIFACT_LOST = "artifact_lost"
+
+
 @dataclass(frozen=True)
 class AlarmStep:
     state: AlarmState

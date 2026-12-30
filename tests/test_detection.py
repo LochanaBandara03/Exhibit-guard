@@ -5,12 +5,13 @@ import time
 import numpy as np
 import pytest
 
-from exhibit_guard import config, geometry, synthetic
-from exhibit_guard.alarm import AlarmState
+from exhibit_guard import artifact, config, geometry, synthetic
+from exhibit_guard.alarm import AlarmReason, AlarmState
 from exhibit_guard.detection import (
     BackgroundModel,
     Blob,
     CentroidTracker,
+    DynamicGuard,
     Guard,
     clean_depth,
     extract_blobs,
@@ -199,3 +200,133 @@ def test_guard_pipeline_performance_640x480():
     elapsed = time.perf_counter() - t0
     ms_per_frame = (elapsed / 30.0) * 1000.0
     assert ms_per_frame < 33.3, f"pipeline took {ms_per_frame:.1f} ms/frame (> 33.3 ms)"
+
+
+def _make_dynamic_scene(obj_x0, obj_y0, obj_w=100, obj_h=120, obj_z=1.10):
+    bgr = np.full((480, 640, 3), (225, 225, 225), dtype=np.uint8)
+    depth = np.full((480, 640), 2.4, dtype=np.float64)
+    x1, y1 = obj_x0 + obj_w, obj_y0 + obj_h
+    bgr[obj_y0:y1, obj_x0:x1] = (35, 45, 160)
+    for ri, r in enumerate(range(obj_y0 + 8, y1 - 8, 16)):
+        for ci, c in enumerate(range(obj_x0 + 8, x1 - 8, 16)):
+            if (ri + ci) % 2 == 0:
+                bgr[r : r + 10, c : c + 10] = (230, 210, 50)
+    depth[obj_y0:y1, obj_x0:x1] = obj_z
+    return bgr, depth
+
+
+def _build_dynamic_guard():
+    intr = config.Intrinsics(fx=600.0, fy=600.0, cx=320.0, cy=240.0, width=640, height=480, source="factory")
+    bgr0, depth0 = _make_dynamic_scene(270, 180)
+    margins = config.Margins(left_right_m=0.14, top_m=0.12, bottom_m=0.0, front_back_m=0.15)
+    ext = artifact.extract_artifact_from_roi(depth0, (240, 150, 160, 180), intr.matrix(), color_bgr=bgr0, margins=margins)
+    ref = artifact.build_artifact_reference(bgr0, ext)
+    cfg = config.Config(
+        intrinsics=intr,
+        world=ext.world,
+        box=ext.safety_box,
+        detection=config.Detection(
+            background_k=3.0,
+            depth_floor_m=0.015,
+            min_blob_area_cm2=10.0,
+            dwell_ms=200.0,
+            cooldown_s=2.0,
+            box_margin_m=0.015,
+        ),
+        artifact=ext.artifact,
+        tracking=config.Tracking(enabled=True, artifact_pad_m=0.02, lost_timeout_s=1.0),
+    )
+    return DynamicGuard(cfg, ref)
+
+
+def test_dynamic_guard_moving_artifact_inside_home_has_zero_false_alarms():
+    dg = _build_dynamic_guard()
+    for i, x0 in enumerate((270, 280, 290, 295, 295, 290, 280, 270)):
+        bgr, depth = _make_dynamic_scene(x0, 180)
+        res = dg.process(Frame(color=bgr, depth_m=depth, timestamp=i * 0.1))
+        assert not res.triggered
+        assert res.in_home_zone is True
+
+
+def test_dynamic_guard_detects_hand_in_moving_shell_and_out_of_zone():
+    dg = _build_dynamic_guard()
+    # Slide artifact 25 px right (~4.6 cm) and introduce a hand in its moving safety shell.
+    triggered_reason = AlarmReason.NONE
+    for i in range(10):
+        bgr, depth = _make_dynamic_scene(295, 180)
+        if i >= 1:
+            bgr[190:270, 405:455] = (140, 170, 210)
+            depth[190:270, 405:455] = 1.05
+        res = dg.process(Frame(color=bgr, depth_m=depth, timestamp=i * 0.1))
+        if res.triggered:
+            triggered_reason = res.alarm_reason
+    assert triggered_reason == AlarmReason.INTRUSION
+
+    # Slide artifact far outside home_box.
+    dg2 = _build_dynamic_guard()
+    oz_reason = AlarmReason.NONE
+    for i, x0 in enumerate((310, 355, 400, 445, 460, 460, 460, 460)):
+        bgr, depth = _make_dynamic_scene(x0, 180)
+        res = dg2.process(Frame(color=bgr, depth_m=depth, timestamp=i * 0.1))
+        if res.triggered:
+            oz_reason = res.alarm_reason
+    assert oz_reason == AlarmReason.OUT_OF_ZONE
+
+
+def test_dynamic_guard_performance_640x480():
+    dg = _build_dynamic_guard()
+    bgr, depth = _make_dynamic_scene(270, 180)
+    frame = Frame(color=bgr, depth_m=depth, timestamp=0.0)
+    dg.process(frame)
+    t0 = time.perf_counter()
+    for i in range(20):
+        dg.process(Frame(color=bgr, depth_m=depth, timestamp=(i + 1) / 30.0))
+    ms_per_frame = ((time.perf_counter() - t0) / 20.0) * 1000.0
+    assert ms_per_frame < 40.0, f"DynamicGuard took {ms_per_frame:.1f} ms/frame (> 40.0 ms)"
+
+
+def test_dynamic_guard_ignores_curved_concave_artifact_forehead():
+    intr = config.Intrinsics(fx=600.0, fy=600.0, cx=320.0, cy=240.0, width=640, height=480, source="factory")
+    bgr = np.full((480, 640, 3), (220, 220, 220), dtype=np.uint8)
+    depth = np.full((480, 640), 2.4, dtype=np.float64)
+    # Helmet-like concave object: outer shell/forehead at Z=1.00 m, deep hollow visor cavity at Z=1.18 m.
+    bgr[180:300, 270:370] = (30, 30, 35)
+    bgr[210:285, 290:350] = (70, 55, 35)
+    depth[180:300, 270:370] = 1.00
+    depth[210:285, 290:350] = 1.18
+
+    margins = config.Margins(left_right_m=0.12, top_m=0.12, bottom_m=0.0, front_back_m=0.18)
+    ext = artifact.extract_artifact_from_roi(depth, (240, 150, 160, 180), intr.matrix(), color_bgr=bgr, margins=margins)
+    ref = artifact.build_artifact_reference(bgr, ext)
+    cfg = config.Config(
+        intrinsics=intr,
+        world=ext.world,
+        box=ext.safety_box,
+        detection=config.Detection(
+            background_k=3.0,
+            depth_floor_m=0.015,
+            min_blob_area_cm2=10.0,
+            dwell_ms=200.0,
+            cooldown_s=2.0,
+            box_margin_m=0.015,
+        ),
+        artifact=ext.artifact,
+        tracking=config.Tracking(enabled=True, artifact_pad_m=0.02, lost_timeout_s=1.0),
+    )
+    dg = DynamicGuard(cfg, ref)
+    for i in range(6):
+        res = dg.process(Frame(color=bgr, depth_m=depth, timestamp=i * 0.1))
+        assert not res.triggered
+        assert len(res.blobs) == 0
+
+    # Hand reaching in front of the helmet at Z=0.90 m must still trigger INTRUSION.
+    triggered_reason = AlarmReason.NONE
+    for i in range(6, 14):
+        hbgr = bgr.copy()
+        hdepth = depth.copy()
+        hbgr[200:260, 285:355] = (140, 170, 210)
+        hdepth[200:260, 285:355] = 0.90
+        res = dg.process(Frame(color=hbgr, depth_m=hdepth, timestamp=i * 0.1))
+        if res.triggered:
+            triggered_reason = res.alarm_reason
+    assert triggered_reason == AlarmReason.INTRUSION

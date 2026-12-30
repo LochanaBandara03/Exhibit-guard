@@ -22,6 +22,7 @@ CSV_HEADER = [
     "nearest_x_m",
     "nearest_y_m",
     "nearest_z_m",
+    "reason",
 ]
 
 
@@ -31,6 +32,7 @@ class _PendingEvent:
     start_s: float
     area_cm2: float
     nearest_world: tuple[float, float, float]
+    reason: str = "intrusion"
 
 
 class EventLogger:
@@ -69,13 +71,15 @@ class EventLogger:
                 nearest = (0.0, 0.0, 0.0)
 
             start_s = result.event_start_s if result.event_start_s is not None else frame.timestamp
+            reason_val = result.alarm_reason.value if getattr(result, "alarm_reason", None) is not None else "intrusion"
             self._pending = _PendingEvent(
                 event_id=event_id,
                 start_s=float(start_s),
                 area_cm2=float(area_cm2),
                 nearest_world=nearest,
+                reason=str(reason_val),
             )
-            self._save_frames(event_id, frame, cfg)
+            self._save_frames(event_id, frame, cfg, result=result)
 
         if result.ended and self._pending is not None:
             end_s = float(result.event_end_s if result.event_end_s is not None else frame.timestamp)
@@ -88,26 +92,21 @@ class EventLogger:
             self._write_row(self._pending, end_s)
             self._pending = None
 
-    def _save_frames(self, event_id: int, frame: Frame, cfg: Config) -> None:
+    def _save_frames(self, event_id: int, frame: Frame, cfg: Config, result: GuardResult | None = None) -> None:
         overlay = frame.color.copy()
-        box = effective_safety_box(cfg)
-        geometry.draw_box_wireframe(
-            overlay,
-            box,
-            cfg.world.matrix(),
-            cfg.intrinsics.matrix(),
-            color=(0, 0, 255),
-            thickness=2,
-        )
-        cv2.putText(
-            overlay,
-            f"ALARM #{event_id}",
-            (12, 32),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.9,
-            (0, 0, 255),
-            2,
-        )
+        T = cfg.world.matrix()
+        K = cfg.intrinsics.matrix()
+        if result is not None and result.active_safety_box is not None:
+            if result.home_box is not None:
+                geometry.draw_box_wireframe(overlay, result.home_box, T, K, color=(180, 180, 180), thickness=1)
+            box = result.active_safety_box
+            reason_txt = result.alarm_reason.value.upper() if result.alarm_reason else "INTRUSION"
+            label = f"ALARM #{event_id} ({reason_txt})"
+        else:
+            box = effective_safety_box(cfg)
+            label = f"ALARM #{event_id}"
+        geometry.draw_box_wireframe(overlay, box, T, K, color=(0, 0, 255), thickness=2)
+        cv2.putText(overlay, label, (12, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
         cv2.imwrite(str(self.events_dir / f"{event_id:04d}_color.jpg"), overlay)
         depth_mm = m_to_mm(np.nan_to_num(frame.depth_m, nan=0.0))
         cv2.imwrite(str(self.events_dir / f"{event_id:04d}_depth.png"), depth_mm)
@@ -126,5 +125,6 @@ class EventLogger:
                     f"{ev.nearest_world[0]:.4f}",
                     f"{ev.nearest_world[1]:.4f}",
                     f"{ev.nearest_world[2]:.4f}",
+                    ev.reason,
                 ]
             )

@@ -9,6 +9,7 @@ import yaml
 DEFAULT_PATH = Path(__file__).resolve().parents[2] / "config.yaml"
 INTRINSICS_SOURCES = ("placeholder", "factory", "chessboard")
 WORLD_SOURCES = ("placeholder", "camera", "marker")
+HOME_RULES = ("centre", "full")
 
 
 class ConfigError(ValueError):
@@ -73,12 +74,22 @@ class Artifact:
 
 
 @dataclass(frozen=True)
+class Tracking:
+    enabled: bool = False
+    home_margin_m: float = 0.0
+    home_rule: str = "centre"
+    artifact_pad_m: float = 0.02
+    lost_timeout_s: float = 1.5
+
+
+@dataclass(frozen=True)
 class Config:
     intrinsics: Intrinsics
     world: World
     box: Box
     detection: Detection
     artifact: Artifact = Artifact()
+    tracking: Tracking = Tracking()
 
 
 def _section(data, name):
@@ -154,6 +165,16 @@ def _from_dict(data):
             roi_px=roi_px,
             margins=margins,
         )
+    tracking = Tracking()
+    if "tracking" in data and data["tracking"] is not None:
+        trk = _section(data, "tracking")
+        tracking = Tracking(
+            enabled=bool(_field(trk, "enabled", "tracking", bool)),
+            home_margin_m=_field(trk, "home_margin_m", "tracking", float),
+            home_rule=_field(trk, "home_rule", "tracking", str),
+            artifact_pad_m=_field(trk, "artifact_pad_m", "tracking", float),
+            lost_timeout_s=_field(trk, "lost_timeout_s", "tracking", float),
+        )
     cfg = Config(
         intrinsics=Intrinsics(
             fx=_field(intr, "fx", "intrinsics", float),
@@ -182,6 +203,7 @@ def _from_dict(data):
             box_margin_m=_field(det, "box_margin_m", "detection", float),
         ),
         artifact=artifact,
+        tracking=tracking,
     )
     validate(cfg)
     return cfg
@@ -215,6 +237,13 @@ def validate(cfg):
         raise ConfigError("'artifact.margins' values must be finite and non-negative")
     if a.configured and (a.roi_px[0] < 0 or a.roi_px[1] < 0 or a.roi_px[2] <= 0 or a.roi_px[3] <= 0):
         raise ConfigError("'artifact.roi_px' must have non-negative origin and positive size when configured")
+    t = cfg.tracking
+    if t.home_rule not in HOME_RULES:
+        raise ConfigError(f"'tracking.home_rule' must be one of {HOME_RULES}")
+    if not np.all(np.isfinite((t.home_margin_m, t.artifact_pad_m, t.lost_timeout_s))):
+        raise ConfigError("'tracking' numeric values must be finite")
+    if t.home_margin_m < 0 or t.artifact_pad_m < 0 or t.lost_timeout_s <= 0:
+        raise ConfigError("'tracking' margins must be non-negative and lost_timeout_s must be positive")
 
 
 def load(path=DEFAULT_PATH):

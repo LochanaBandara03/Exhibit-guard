@@ -64,7 +64,17 @@ To force re-registration at any time, run:
 uv run --extra realsense exhibit-guard --mode setup --source realsense --margin-cm 10
 ```
 
-### 2. Optional Hardware Diagnostics & Verification
+### 2. Dynamic Tracking Mode (`--dynamic`, opt-in)
+After running `--mode setup` once (which also saves `artifact_ref.npz`), run with `--dynamic` to track the artifact as it moves inside the original protected area (or as the camera moves) and detect dynamic strange objects inside its moving 3-D safety box:
+```bash
+uv run --extra realsense exhibit-guard --source realsense --dynamic
+```
+- **Grey wireframe:** Original protected area (`home_box`, from Setup).
+- **Cyan wireframe:** Live tracked artifact.
+- **Green / Yellow / Red wireframe:** Live moving 3-D safety box (3-D Safety Shell exclusion around the tracked artifact).
+- **Alarm reasons logged in `events/events.csv`:** `intrusion` (strange object inside moving shell), `out_of_zone` (artifact moved outside `home_box`), `artifact_lost` (tracking lost past `lost_timeout_s`).
+
+### 3. Optional Hardware Diagnostics & Verification
 ```bash
 # Confirm USB connection, factory intrinsics, and measure static depth noise (std in mm)
 uv run --extra realsense python tools/check_realsense.py --measure-noise 60

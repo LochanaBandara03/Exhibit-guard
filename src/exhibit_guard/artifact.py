@@ -9,6 +9,7 @@ Uses the camera frame convention in geometry.py:
 """
 
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -219,7 +220,7 @@ def extract_artifact_from_roi(
     fy, fx = np.nonzero(fg_mask)
     u_min, u_max = float(fx.min()), float(fx.max())
     v_min, v_max = float(fy.min()), float(fy.max())
-    z_front = float(np.percentile(valid_fg_depths, 10.0))
+    z_front = float(np.percentile(valid_fg_depths, 3.0))
     z_vis_back = float(np.percentile(valid_fg_depths, 95.0))
 
     fx_k, fy_k = float(K[0, 0]), float(K[1, 1])
@@ -361,3 +362,98 @@ def verify_artifact_present(
     matched = np.isfinite(d) & (d > 0.0) & (np.abs(d - m) <= tol)
     ratio = float(np.count_nonzero(matched)) / total
     return ratio >= min_match_ratio, ratio
+
+
+@dataclass(frozen=True)
+class ArtifactReference:
+    """Appearance and 3-D reference captured during Setup for dynamic RGB-D tracking."""
+
+    template_bgr: np.ndarray
+    fg_mask_crop: np.ndarray
+    hist_hsv: np.ndarray
+    orb_kp_xy: np.ndarray
+    orb_des: np.ndarray
+    artifact_size_m: tuple[float, float, float]
+    init_front_depth_m: float
+    init_bbox_px: tuple[int, int, int, int]
+
+
+def build_artifact_reference(
+    color_bgr: np.ndarray,
+    extraction: ArtifactExtraction,
+    artifact_override: config.Artifact | None = None,
+) -> ArtifactReference:
+    """Build an ArtifactReference (template, masked HSV histogram, ORB features, 3-D size) from extraction."""
+    mask = np.asarray(extraction.fg_mask, dtype=bool)
+    ys, xs = np.nonzero(mask)
+    if ys.size == 0:
+        raise ArtifactExtractionError("cannot build ArtifactReference from an empty foreground mask")
+    u0, u1 = int(xs.min()), int(xs.max()) + 1
+    v0, v1 = int(ys.min()), int(ys.max()) + 1
+    tw, th = u1 - u0, v1 - v0
+
+    template_bgr = np.ascontiguousarray(color_bgr[v0:v1, u0:u1], dtype=np.uint8).copy()
+    fg_mask_crop = np.ascontiguousarray(mask[v0:v1, u0:u1], dtype=bool).copy()
+    mask_u8 = fg_mask_crop.astype(np.uint8) * 255
+
+    hsv = cv2.cvtColor(template_bgr, cv2.COLOR_BGR2HSV)
+    hist = cv2.calcHist([hsv], [0, 1], mask_u8, [16, 16], [0, 180, 0, 256]).astype(np.float32)
+    cv2.normalize(hist, hist, alpha=1.0, norm_type=cv2.NORM_L1)
+
+    gray = cv2.cvtColor(template_bgr, cv2.COLOR_BGR2GRAY)
+    orb = cv2.ORB_create(nfeatures=500, fastThreshold=10, edgeThreshold=10)
+    kps, des = orb.detectAndCompute(gray, mask_u8)
+    if kps and des is not None and len(des) > 0:
+        cx, cy = tw / 2.0, th / 2.0
+        orb_kp_xy = np.array([(kp.pt[0] - cx, kp.pt[1] - cy) for kp in kps], dtype=np.float32)
+        orb_des = np.ascontiguousarray(des, dtype=np.uint8)
+    else:
+        orb_kp_xy = np.zeros((0, 2), dtype=np.float32)
+        orb_des = np.zeros((0, 32), dtype=np.uint8)
+
+    art = artifact_override if artifact_override is not None else extraction.artifact
+    size_m = tuple(float(v) for v in art.size)
+    return ArtifactReference(
+        template_bgr=template_bgr,
+        fg_mask_crop=fg_mask_crop,
+        hist_hsv=hist,
+        orb_kp_xy=orb_kp_xy,
+        orb_des=orb_des,
+        artifact_size_m=(size_m[0], size_m[1], size_m[2]),
+        init_front_depth_m=float(extraction.front_depth_m),
+        init_bbox_px=(u0, v0, tw, th),
+    )
+
+
+def save_artifact_reference(ref: ArtifactReference, path: str | Path) -> None:
+    """Persist an ArtifactReference as a compressed NumPy archive."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(
+        target,
+        template_bgr=ref.template_bgr,
+        fg_mask_crop=ref.fg_mask_crop.astype(np.uint8),
+        hist_hsv=ref.hist_hsv,
+        orb_kp_xy=ref.orb_kp_xy,
+        orb_des=ref.orb_des,
+        artifact_size_m=np.asarray(ref.artifact_size_m, dtype=np.float64),
+        init_front_depth_m=np.float64(ref.init_front_depth_m),
+        init_bbox_px=np.asarray(ref.init_bbox_px, dtype=np.int32),
+    )
+
+
+def load_artifact_reference(path: str | Path) -> ArtifactReference:
+    """Load an ArtifactReference previously saved with save_artifact_reference."""
+    with np.load(Path(path)) as data:
+        size_arr = np.asarray(data["artifact_size_m"], dtype=np.float64)
+        bbox_arr = np.asarray(data["init_bbox_px"], dtype=np.int32)
+        return ArtifactReference(
+            template_bgr=np.asarray(data["template_bgr"], dtype=np.uint8),
+            fg_mask_crop=np.asarray(data["fg_mask_crop"], dtype=bool),
+            hist_hsv=np.asarray(data["hist_hsv"], dtype=np.float32),
+            orb_kp_xy=np.asarray(data["orb_kp_xy"], dtype=np.float32),
+            orb_des=np.asarray(data["orb_des"], dtype=np.uint8),
+            artifact_size_m=(float(size_arr[0]), float(size_arr[1]), float(size_arr[2])),
+            init_front_depth_m=float(data["init_front_depth_m"]),
+            init_bbox_px=(int(bbox_arr[0]), int(bbox_arr[1]), int(bbox_arr[2]), int(bbox_arr[3])),
+        )

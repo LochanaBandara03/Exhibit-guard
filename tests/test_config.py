@@ -144,3 +144,38 @@ def test_has_saved_artifact_checks_config_and_background(tmp_path):
     assert config.has_saved_artifact(configured, bg_path)
     bg_path.unlink()
     assert not config.has_saved_artifact(configured, bg_path)
+
+
+def test_tracking_schema_round_trip_and_validation(tmp_path):
+    base = config.load(config.DEFAULT_PATH)
+    cfg = config.Config(
+        intrinsics=base.intrinsics,
+        world=base.world,
+        box=base.box,
+        detection=base.detection,
+        artifact=base.artifact,
+        tracking=config.Tracking(
+            enabled=True,
+            home_margin_m=0.05,
+            home_rule="full",
+            artifact_pad_m=0.025,
+            lost_timeout_s=2.0,
+        ),
+    )
+    path = tmp_path / "trk.yaml"
+    config.save(cfg, path)
+    assert config.load(path).tracking == cfg.tracking
+
+    # Legacy YAML without tracking defaults safely.
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw.pop("tracking", None)
+    legacy_path = tmp_path / "legacy_trk.yaml"
+    legacy_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    assert config.load(legacy_path).tracking == config.Tracking()
+
+    bad = yaml.safe_load(path.read_text(encoding="utf-8"))
+    bad["tracking"]["home_rule"] = "invalid"
+    bad_path = tmp_path / "bad_trk.yaml"
+    bad_path.write_text(yaml.safe_dump(bad), encoding="utf-8")
+    with pytest.raises(config.ConfigError, match="tracking.home_rule"):
+        config.load(bad_path)

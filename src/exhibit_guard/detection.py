@@ -7,10 +7,11 @@ import warnings
 import cv2
 import numpy as np
 
-from exhibit_guard import geometry
-from exhibit_guard.alarm import AlarmMachine, AlarmState
+from exhibit_guard import artifact, config, geometry
+from exhibit_guard.alarm import AlarmMachine, AlarmReason, AlarmState
 from exhibit_guard.config import Config
 from exhibit_guard.sources import Frame
+from exhibit_guard.tracker import ArtifactTracker, TrackStatus
 
 
 def clean_depth(depth_m: np.ndarray, median_ksize: int = 3) -> np.ndarray:
@@ -314,6 +315,13 @@ class GuardResult:
     fg_mask: np.ndarray
     event_start_s: float | None
     event_end_s: float | None
+    alarm_reason: AlarmReason = AlarmReason.NONE
+    tracked_artifact: object | None = None
+    active_safety_box: geometry.Box | None = None
+    home_box: geometry.Box | None = None
+    track_status: str | None = None
+    track_confidence: float = 1.0
+    in_home_zone: bool = True
 
 
 def effective_safety_box(cfg: Config) -> geometry.Box:
@@ -425,6 +433,7 @@ class Guard:
         )
         step = self.alarm.update(has_intrusion=len(blobs) > 0, timestamp_s=frame.timestamp)
 
+        reason = AlarmReason.INTRUSION if step.state in (AlarmState.SUSPECT, AlarmState.ALARM) else AlarmReason.NONE
         return GuardResult(
             state=step.state,
             triggered=step.triggered,
@@ -437,4 +446,127 @@ class Guard:
             fg_mask=fg_clean,
             event_start_s=step.event_start_s,
             event_end_s=step.event_end_s,
+            alarm_reason=reason,
+        )
+
+
+class DynamicGuard:
+    """Tracks a moving artifact inside home_box and detects intrusions via a 3-D Safety Shell."""
+
+    def __init__(
+        self,
+        cfg: Config,
+        ref: artifact.ArtifactReference,
+        median_ksize: int = 3,
+        open_ksize: int = 3,
+    ):
+        self.cfg = cfg
+        self.ref = ref
+        self.median_ksize = median_ksize
+        self.open_ksize = open_ksize
+        self.K = cfg.intrinsics.matrix()
+        self.T_world_cam = cfg.world.matrix()
+        self.artifact_tracker = ArtifactTracker(ref, cfg)
+        self.tracker = CentroidTracker()
+        self.alarm = AlarmMachine(cfg.detection.dwell_ms, cfg.detection.cooldown_s)
+
+    def _active_safety_box(self, raw_box: config.Box) -> geometry.Box:
+        cx, cy, cz = raw_box.centre
+        sx, sy, sz = raw_box.size
+        # When bottom_m == 0, lift the bottom (+Y in camera frame) slightly to exclude tabletop noise.
+        if self.cfg.artifact.margins.bottom_m == 0.0:
+            trim = min(self.cfg.detection.box_margin_m, sy * 0.25)
+            return geometry.Box(centre=(cx, cy - trim / 2.0, cz), size=(sx, max(0.01, sy - trim), sz), yaw=raw_box.yaw)
+        return geometry.Box(centre=(cx, cy, cz), size=(sx, sy, sz), yaw=raw_box.yaw)
+
+    def _exclusion_box(self, art) -> geometry.Box:
+        cx, cy, cz = art.centre
+        sx, sy, sz = art.size
+        pad = float(self.cfg.tracking.artifact_pad_m)
+        front_pad = max(float(self.cfg.detection.depth_floor_m), pad, 0.03)
+        x_lo, x_hi = cx - sx / 2.0 - pad, cx + sx / 2.0 + pad
+        y_lo, y_hi = cy - sy / 2.0 - pad, cy + sy / 2.0 + pad
+        z_lo, z_hi = cz - sz / 2.0 - front_pad, cz + sz / 2.0 + pad
+        return geometry.Box(
+            centre=((x_lo + x_hi) / 2.0, (y_lo + y_hi) / 2.0, (z_lo + z_hi) / 2.0),
+            size=(x_hi - x_lo, y_hi - y_lo, z_hi - z_lo),
+            yaw=0.0,
+        )
+
+    def process(self, frame: Frame) -> GuardResult:
+        cleaned = clean_depth(frame.depth_m, median_ksize=self.median_ksize)
+        tstate = self.artifact_tracker.update(frame.color, cleaned, frame.timestamp)
+        active_box = self._active_safety_box(tstate.safety_box)
+        excl_box = self._exclusion_box(tstate.artifact)
+
+        h, w = cleaned.shape
+        corners = active_box.corners()
+        cam_corners = geometry.apply_transform(geometry.invert_transform(self.T_world_cam), corners)
+        raw_fg = np.zeros((h, w), dtype=bool)
+        blobs: list[Blob] = []
+        fg_clean = raw_fg
+
+        if np.all(cam_corners[:, 2] > 0.0):
+            pixels = geometry.project_points(corners, self.T_world_cam, self.K)
+            hull = cv2.convexHull(np.rint(pixels).astype(np.int32))
+            hull_mask = np.zeros((h, w), dtype=np.uint8)
+            cv2.fillConvexPoly(hull_mask, hull, 1)
+            ys, xs = np.nonzero((hull_mask > 0) & np.isfinite(cleaned) & (cleaned > 0.0))
+            if ys.size > 0:
+                px_arr = np.column_stack((xs, ys))
+                pts_cam = geometry.deproject_points(px_arr, cleaned[ys, xs], self.K)
+                pts_world = geometry.apply_transform(self.T_world_cam, pts_cam)
+                in_shell = active_box.contains(pts_world) & ~excl_box.contains(pts_world)
+                in_ys, in_xs = ys[in_shell], xs[in_shell]
+                if in_ys.size > 0:
+                    raw_fg[in_ys, in_xs] = True
+                    points_world_full = np.full((h, w, 3), np.nan, dtype=np.float64)
+                    points_world_full[in_ys, in_xs] = pts_world[in_shell]
+                    blobs, fg_clean = extract_blobs(
+                        raw_fg,
+                        cleaned,
+                        points_world_full,
+                        self.K,
+                        self.cfg.detection.min_blob_area_cm2,
+                        open_ksize=self.open_ksize,
+                    )
+
+        tracks = self.tracker.update(blobs)
+        out_of_zone = not tstate.in_home_zone
+        lost = tstate.status == TrackStatus.LOST
+        has_intrusion = len(blobs) > 0
+        alert_active = has_intrusion or out_of_zone or lost
+
+        if out_of_zone:
+            reason = AlarmReason.OUT_OF_ZONE
+        elif lost:
+            reason = AlarmReason.ARTIFACT_LOST
+        elif has_intrusion:
+            reason = AlarmReason.INTRUSION
+        else:
+            reason = AlarmReason.NONE
+
+        step = self.alarm.update(has_intrusion=alert_active, timestamp_s=frame.timestamp)
+        if step.state == AlarmState.IDLE:
+            reason = AlarmReason.NONE
+
+        return GuardResult(
+            state=step.state,
+            triggered=step.triggered,
+            ended=step.ended,
+            blobs=blobs,
+            tracks=tracks,
+            view_blocked=(tstate.status != TrackStatus.TRACKING),
+            bg_ready=True,
+            bg_progress=1.0,
+            fg_mask=fg_clean,
+            event_start_s=step.event_start_s,
+            event_end_s=step.event_end_s,
+            alarm_reason=reason,
+            tracked_artifact=tstate.artifact,
+            active_safety_box=active_box,
+            home_box=self.artifact_tracker.home_box,
+            track_status=tstate.status.value,
+            track_confidence=tstate.confidence,
+            in_home_zone=tstate.in_home_zone,
         )

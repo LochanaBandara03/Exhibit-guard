@@ -189,3 +189,36 @@ def test_camera_frame_safety_box_catches_intrusion_and_ignores_passerby():
         if guard_intrude.process(Frame(color=color, depth_m=depth, timestamp=i * 0.1)).triggered:
             alarms_intrude += 1
     assert alarms_intrude >= 1
+
+
+def test_artifact_reference_build_save_load_round_trip(tmp_path):
+    K = np.array([[600.0, 0.0, 320.0], [0.0, 600.0, 240.0], [0.0, 0.0, 1.0]])
+    bgr = np.full((480, 640, 3), (220, 220, 220), dtype=np.uint8)
+    depth = np.full((480, 640), 2.4, dtype=np.float64)
+    # Draw a textured dark box with high-contrast stripes so ORB features are extracted.
+    bgr[180:300, 270:370] = (30, 30, 40)
+    for r in range(190, 290, 16):
+        for c in range(280, 360, 16):
+            if ((r // 16) + (c // 16)) % 2 == 0:
+                bgr[r : r + 10, c : c + 10] = (230, 180, 60)
+    depth[180:300, 270:370] = 0.90
+
+    res = artifact.extract_artifact_from_roi(depth, (240, 150, 160, 180), K, color_bgr=bgr)
+    ref = artifact.build_artifact_reference(bgr, res)
+    assert ref.template_bgr.ndim == 3 and ref.fg_mask_crop.shape == ref.template_bgr.shape[:2]
+    assert ref.hist_hsv.shape == (16, 16)
+    assert float(ref.hist_hsv.sum()) == pytest.approx(1.0, abs=1e-4)
+    assert len(ref.orb_des) > 0
+    assert ref.orb_kp_xy.shape == (len(ref.orb_des), 2)
+
+    out = tmp_path / "artifact_ref.npz"
+    artifact.save_artifact_reference(ref, out)
+    loaded = artifact.load_artifact_reference(out)
+    np.testing.assert_array_equal(loaded.template_bgr, ref.template_bgr)
+    np.testing.assert_array_equal(loaded.fg_mask_crop, ref.fg_mask_crop)
+    np.testing.assert_allclose(loaded.hist_hsv, ref.hist_hsv)
+    np.testing.assert_allclose(loaded.orb_kp_xy, ref.orb_kp_xy)
+    np.testing.assert_array_equal(loaded.orb_des, ref.orb_des)
+    assert loaded.artifact_size_m == pytest.approx(ref.artifact_size_m)
+    assert loaded.init_front_depth_m == pytest.approx(ref.init_front_depth_m)
+    assert loaded.init_bbox_px == ref.init_bbox_px
