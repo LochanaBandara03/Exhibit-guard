@@ -42,7 +42,6 @@ artifact:
   size: [0.20, 0.20, 0.20]
   roi_px: [0, 0, 0, 0]
   margins:
-    side_x_m: 0.10
-    depth_y_m: 0.10
-    top_z_m: 0.15
-    bottom_z_m: 0.0
+    left_right_m: 0.10
+    top_bottom_m: 0.10
+    front_back_m: 0.10

@@ -1,108 +1,105 @@
 import numpy as np
 import pytest
 
-from exhibit_guard import artifact, config, geometry, synthetic
+from exhibit_guard import artifact, config
 from exhibit_guard.detection import BackgroundModel, Guard, clean_depth
-from exhibit_guard.sources import EndOfSource, PlaybackSource
+from exhibit_guard.sources import Frame
 
 
-def _synthetic_bg_and_roi(n_frames=12, pad_px=25):
-    src = synthetic.SyntheticSource(synthetic.SCENARIOS["empty"], seed=0)
+def _tripod_bg_and_roi(n_frames=5):
+    """Front-facing tripod RGB-D scene: wall at Z=2.4 m, 0.20x0.25 m artifact front face at Z=1.10 m."""
+    intr = config.Intrinsics(fx=600.0, fy=600.0, cx=320.0, cy=240.0, width=640, height=480, source="factory")
+    base = np.full((480, 640), 2.4, dtype=np.float64)
+    # 0.20 m wide -> ~109 px (265:375), 0.25 m tall -> ~136 px (172:308) at Z=1.10 m.
+    base[172:308, 265:375] = 1.10
     bg = BackgroundModel(target_frames=n_frames)
     for _ in range(n_frames):
-        bg.add_frame(clean_depth(src.read().depth_m))
-    src.close()
-
-    exhibit = geometry.Box(centre=(0.0, 0.0, 0.10), size=(0.20, 0.20, 0.20), yaw=0.0)
-    pix = geometry.project_points(exhibit.corners(), synthetic.SYNTHETIC_T_WORLD_CAM, synthetic.SYNTHETIC_INTRINSICS.matrix())
-    x0 = max(0, int(np.floor(pix[:, 0].min())) - pad_px)
-    y0 = max(0, int(np.floor(pix[:, 1].min())) - pad_px)
-    x1 = min(synthetic.WIDTH, int(np.ceil(pix[:, 0].max())) + pad_px)
-    y1 = min(synthetic.HEIGHT, int(np.ceil(pix[:, 1].max())) + pad_px)
-    return bg, (x0, y0, x1 - x0, y1 - y0)
+        bg.add_frame(clean_depth(base))
+    roi_px = (240, 150, 160, 180)
+    return intr, base, bg, roi_px
 
 
-def test_extract_artifact_on_synthetic_plinth_recovers_3d_bounds():
-    bg, roi_px = _synthetic_bg_and_roi()
-    res = artifact.extract_artifact_from_roi(
-        bg.median,
-        roi_px,
-        synthetic.SYNTHETIC_INTRINSICS.matrix(),
-    )
-    assert res.world.source == "auto_plane"
-    assert res.artifact.configured is True
-    assert res.point_count > 100
-    assert res.artifact.size[0] == pytest.approx(0.20, abs=0.03)
-    assert res.artifact.size[1] == pytest.approx(0.20, abs=0.03)
-    assert res.artifact.size[2] == pytest.approx(0.20, abs=0.03)
-    assert res.artifact.centre[2] == pytest.approx(0.10, abs=0.025)
-
-
-def test_extract_artifact_camera_fallback_without_plane():
+def test_extract_artifact_grows_into_depth_from_front_face():
     K = np.array([[600.0, 0.0, 320.0], [0.0, 600.0, 240.0], [0.0, 0.0, 1.0]])
-    # Vertical background wall at Z=2.2 m with a floating 0.16 x 0.16 m patch at Z=1.0 m.
-    depth = np.full((480, 640), 2.2, dtype=np.float64)
-    # 0.16 m at 1.0 m is 96 px wide.
-    depth[192:288, 272:368] = 1.0
-    roi_px = (240, 160, 160, 160)
+    # Vertical background wall at Z=2.4 m with a flat 0.20 x 0.25 m front face at Z=1.0 m.
+    depth = np.full((480, 640), 2.4, dtype=np.float64)
+    # 0.20 m wide -> 120 px, 0.25 m tall -> 150 px at Z=1.0 m.
+    depth[165:315, 260:380] = 1.0
+    roi_px = (220, 140, 200, 200)
 
     res = artifact.extract_artifact_from_roi(depth, roi_px, K)
     assert res.world.source == "camera"
+    np.testing.assert_array_equal(res.world.matrix(), np.eye(4))
     assert res.fg_mask[240, 320]
-    assert not res.fg_mask[170, 250]
-    assert res.artifact.size[0] == pytest.approx(0.16, abs=0.02)
-    assert res.artifact.size[1] == pytest.approx(0.16, abs=0.02)
+    assert not res.fg_mask[150, 230]
+    assert res.front_depth_m == pytest.approx(1.0, abs=0.01)
+    assert res.artifact.size[0] == pytest.approx(0.20, abs=0.02)
+    assert res.artifact.size[1] == pytest.approx(0.25, abs=0.02)
+    # Default depth grows backward from z_front by max(visible_depth_m, width_x) = ~0.20 m.
+    assert res.artifact.size[2] == pytest.approx(0.20, abs=0.02)
+    assert res.artifact.centre[2] == pytest.approx(1.10, abs=0.02)
 
 
-def test_compute_safety_box_clamps_to_table_clearance():
+def test_with_object_depth_anchors_front_face_and_grows_backward():
     art = config.Artifact(
         configured=True,
-        centre=(0.0, 0.0, 0.10),
-        size=(0.20, 0.20, 0.20),
-        roi_px=(100, 100, 120, 120),
-        margins=config.Margins(side_x_m=0.10, depth_y_m=0.08, top_z_m=0.15, bottom_z_m=0.05),
+        centre=(0.05, -0.02, 1.10),
+        size=(0.20, 0.24, 0.20),
+        roi_px=(200, 150, 120, 150),
     )
-    box = artifact.compute_safety_box(art, world_source="auto_plane", table_clearance_m=0.015)
+    z_front = art.centre[2] - art.size[2] / 2.0
+    grown = artifact.with_object_depth(art, 0.35)
+    assert grown.centre[2] - grown.size[2] / 2.0 == pytest.approx(z_front)
+    assert grown.centre[2] + grown.size[2] / 2.0 == pytest.approx(z_front + 0.35)
+    assert grown.size[:2] == art.size[:2]
+
+
+def test_compute_safety_box_expands_camera_axes_and_clamps_near_z():
+    art = config.Artifact(
+        configured=True,
+        centre=(0.0, 0.0, 0.20),
+        size=(0.20, 0.24, 0.24),
+        roi_px=(100, 100, 120, 120),
+        margins=config.Margins(left_right_m=0.10, top_bottom_m=0.08, front_back_m=0.12),
+    )
+    box = artifact.compute_safety_box(art, min_z_m=0.05)
     # X: -0.10-0.10 to 0.10+0.10 => 0.40 m
-    # Y: -0.10-0.08 to 0.10+0.08 => 0.36 m
-    # Z: max(0.0-0.05, 0.015)=0.015 to 0.20+0.15=0.35 => 0.335 m
+    # Y: -0.12-0.08 to 0.12+0.08 => 0.40 m
+    # Z: max(0.05, 0.08-0.12)=0.05 to 0.32+0.12=0.44 => 0.39 m
     assert box.size[0] == pytest.approx(0.40)
-    assert box.size[1] == pytest.approx(0.36)
-    assert box.size[2] == pytest.approx(0.335)
-    assert box.centre[2] == pytest.approx((0.015 + 0.35) / 2.0)
+    assert box.size[1] == pytest.approx(0.40)
+    assert box.size[2] == pytest.approx(0.39)
+    assert box.centre[2] == pytest.approx((0.05 + 0.44) / 2.0)
 
 
 def test_verify_artifact_present_detects_missing_or_moved_artifact():
-    bg, roi_px = _synthetic_bg_and_roi()
-    res = artifact.extract_artifact_from_roi(bg.median, roi_px, synthetic.SYNTHETIC_INTRINSICS.matrix())
+    intr, base, bg, roi_px = _tripod_bg_and_roi()
+    res = artifact.extract_artifact_from_roi(bg.median, roi_px, intr.matrix())
     cfg = config.Config(
-        intrinsics=synthetic.SYNTHETIC_INTRINSICS,
+        intrinsics=intr,
         world=res.world,
         box=res.safety_box,
         detection=config.load(config.DEFAULT_PATH).detection,
         artifact=res.artifact,
     )
-    ok, ratio = artifact.verify_artifact_present(bg.median, cfg, bg)
+    ok, ratio = artifact.verify_artifact_present(base, cfg, bg)
     assert ok and ratio >= 0.8
 
-    moved = bg.median.copy()
-    moved[res.fg_mask] = moved[res.fg_mask] + 0.40
+    moved = base.copy()
+    moved[res.fg_mask] = 2.4
     ok_moved, ratio_moved = artifact.verify_artifact_present(moved, cfg, bg)
     assert not ok_moved and ratio_moved < 0.3
 
 
-def test_extracted_safety_box_catches_intrusion_and_ignores_passerby():
-    bg, roi_px = _synthetic_bg_and_roi()
-    margins = config.Margins(side_x_m=0.10, depth_y_m=0.10, top_z_m=0.21, bottom_z_m=0.0)
-    res = artifact.extract_artifact_from_roi(
-        bg.median,
-        roi_px,
-        synthetic.SYNTHETIC_INTRINSICS.matrix(),
-        margins=margins,
-    )
+def test_camera_frame_safety_box_catches_intrusion_and_ignores_passerby():
+    intr, base, bg, roi_px = _tripod_bg_and_roi()
+    margins = config.Margins(left_right_m=0.10, top_bottom_m=0.10, front_back_m=0.10)
+    res = artifact.extract_artifact_from_roi(bg.median, roi_px, intr.matrix(), margins=margins)
+    assert res.world.source == "camera"
+
     base_det = config.load(config.DEFAULT_PATH).detection
     cfg = config.Config(
-        intrinsics=synthetic.SYNTHETIC_INTRINSICS,
+        intrinsics=intr,
         world=res.world,
         box=res.safety_box,
         detection=config.Detection(
@@ -115,32 +112,30 @@ def test_extracted_safety_box_catches_intrusion_and_ignores_passerby():
         ),
         artifact=res.artifact,
     )
+    color = np.zeros((480, 640, 3), dtype=np.uint8)
 
-    def _run_scenario(name):
-        guard = Guard(cfg, bg_model=bg)
-        src = synthetic.SyntheticSource(
-            synthetic.SCENARIOS[name].__class__(
-                name=synthetic.SCENARIOS[name].name,
-                description=synthetic.SCENARIOS[name].description,
-                duration_s=synthetic.SCENARIOS[name].duration_s,
-                persons=synthetic.SCENARIOS[name].persons,
-                arms=synthetic.SCENARIOS[name].arms,
-                fps=5,
-            ),
-            seed=1,
-        )
-        alarms = 0
-        try:
-            while True:
-                try:
-                    frame = src.read()
-                except EndOfSource:
-                    break
-                if guard.process(frame).triggered:
-                    alarms += 1
-        finally:
-            src.close()
-        return alarms
+    # Person walking directly behind artifact at Z=1.85 m (outside safety box back ~1.40 m).
+    guard_behind = Guard(cfg, bg_model=bg)
+    alarms_behind = 0
+    for i in range(12):
+        depth = base.copy()
+        c0 = 100 + i * 35
+        c1 = min(640, c0 + 90)
+        behind_mask = np.zeros_like(depth, dtype=bool)
+        behind_mask[80:400, c0:c1] = True
+        # Person only occludes background pixels behind the artifact.
+        depth[behind_mask & (depth > 1.85)] = 1.85
+        if guard_behind.process(Frame(color=color, depth_m=depth, timestamp=i * 0.1)).triggered:
+            alarms_behind += 1
+    assert alarms_behind == 0
 
-    assert _run_scenario("walk_behind") == 0
-    assert _run_scenario("poke_side") >= 1
+    # Hand reaching inside the 3-D safety margin at Z=1.05 m from t=0.2 s to t=0.8 s.
+    guard_intrude = Guard(cfg, bg_model=bg)
+    alarms_intrude = 0
+    for i in range(12):
+        depth = base.copy()
+        if 2 <= i <= 8:
+            depth[200:260, 340:410] = 1.05
+        if guard_intrude.process(Frame(color=color, depth_m=depth, timestamp=i * 0.1)).triggered:
+            alarms_intrude += 1
+    assert alarms_intrude >= 1

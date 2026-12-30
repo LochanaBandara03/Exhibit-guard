@@ -8,7 +8,7 @@ import yaml
 
 DEFAULT_PATH = Path(__file__).resolve().parents[2] / "config.yaml"
 INTRINSICS_SOURCES = ("placeholder", "factory", "chessboard")
-WORLD_SOURCES = ("placeholder", "auto_plane", "camera", "marker")
+WORLD_SOURCES = ("placeholder", "camera", "marker")
 
 
 class ConfigError(ValueError):
@@ -57,10 +57,9 @@ class Detection:
 
 @dataclass(frozen=True)
 class Margins:
-    side_x_m: float = 0.10
-    depth_y_m: float = 0.10
-    top_z_m: float = 0.15
-    bottom_z_m: float = 0.0
+    left_right_m: float = 0.10
+    top_bottom_m: float = 0.10
+    front_back_m: float = 0.10
 
 
 @dataclass(frozen=True)
@@ -129,10 +128,9 @@ def _from_dict(data):
         if "margins" in art and art["margins"] is not None:
             mar = _section(art, "margins")
             margins = Margins(
-                side_x_m=_field(mar, "side_x_m", "artifact.margins", float),
-                depth_y_m=_field(mar, "depth_y_m", "artifact.margins", float),
-                top_z_m=_field(mar, "top_z_m", "artifact.margins", float),
-                bottom_z_m=_field(mar, "bottom_z_m", "artifact.margins", float),
+                left_right_m=_field(mar, "left_right_m", "artifact.margins", float),
+                top_bottom_m=_field(mar, "top_bottom_m", "artifact.margins", float),
+                front_back_m=_field(mar, "front_back_m", "artifact.margins", float),
             )
         roi_raw = _field(art, "roi_px", "artifact", list)
         if len(roi_raw) != 4:
@@ -204,7 +202,7 @@ def validate(cfg):
     if any(s <= 0 for s in a.size):
         raise ConfigError("'artifact.size' must be positive in every axis")
     m = a.margins
-    margin_vals = (m.side_x_m, m.depth_y_m, m.top_z_m, m.bottom_z_m)
+    margin_vals = (m.left_right_m, m.top_bottom_m, m.front_back_m)
     if not np.all(np.isfinite(margin_vals)) or any(v < 0 for v in margin_vals):
         raise ConfigError("'artifact.margins' values must be finite and non-negative")
     if a.configured and (a.roi_px[0] < 0 or a.roi_px[1] < 0 or a.roi_px[2] <= 0 or a.roi_px[3] <= 0):

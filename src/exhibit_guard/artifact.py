@@ -1,13 +1,13 @@
-"""Markerless 3-D foreground artifact extraction, plane leveling, and safety-box margins.
+"""Markerless camera-frame 3-D foreground artifact extraction and front-anchored depth growth.
 
-Uses the frame convention in geometry.py:
+Uses the camera frame convention in geometry.py:
 - Units: metres.
-- Camera frame: X right, Y down, Z forward (RealSense convention).
-- World frame: origin on supporting plane beneath the artifact, Z up (auto_plane),
-  or camera-aligned centred on the artifact (camera fallback).
+- Camera frame (T_world_cam = I): X right, Y down, Z forward (depth away from the camera).
+- Inside the user's 2-D RGB ROI, the visible foreground face is segmented in depth,
+  anchored at its measured front depth z_front, and grown backward into depth (+Z).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -25,6 +25,8 @@ class ArtifactExtraction:
     world: config.World
     safety_box: config.Box
     fg_mask: np.ndarray
+    front_depth_m: float
+    visible_depth_m: float
     median_depth_m: float
     point_count: int
 
@@ -41,113 +43,6 @@ def _clamp_roi(roi_px: tuple[int, int, int, int], shape: tuple[int, int]) -> tup
     if rw_clamped < 8 or rh_clamped < 8:
         raise ArtifactExtractionError(f"ROI too small after clamping: {rw_clamped}x{rh_clamped} px")
     return x0, y0, rw_clamped, rh_clamped
-
-
-def _fit_supporting_plane_ransac(
-    depth_m: np.ndarray,
-    roi_px: tuple[int, int, int, int],
-    K: np.ndarray,
-    z_front_m: float,
-    inlier_thresh_m: float = 0.012,
-    num_iters: int = 200,
-) -> tuple[np.ndarray, np.ndarray] | None:
-    """Fit an upward-facing horizontal supporting plane around the ROI using deterministic RANSAC."""
-    h, w = depth_m.shape
-    x0, y0, rw, rh = roi_px
-    pad = max(25, int(0.35 * max(rw, rh)))
-
-    cx0 = max(0, x0 - pad)
-    cx1 = min(w, x0 + rw + pad)
-    cy0 = max(0, y0)
-    cy1 = min(h, y0 + rh + pad)
-
-    collar = np.zeros((h, w), dtype=bool)
-    collar[cy0:cy1, cx0:cx1] = True
-
-    # Exclude the inner artifact core so the object itself doesn't dominate the plane sample.
-    ix0 = int(round(x0 + rw * 0.15))
-    ix1 = int(round(x0 + rw * 0.85))
-    iy0 = int(round(y0))
-    iy1 = int(round(y0 + rh * 0.80))
-    collar[iy0:iy1, ix0:ix1] = False
-
-    finite = np.isfinite(depth_m) & (depth_m > 0.0)
-    near_support = (depth_m >= z_front_m - 0.25) & (depth_m <= z_front_m + 0.55)
-    ys, xs = np.nonzero(collar & finite & near_support)
-    if ys.size < 80:
-        return None
-
-    # Downsample deterministically for fast, reproducible RANSAC if many collar pixels exist.
-    if ys.size > 4000:
-        stride = max(1, ys.size // 4000)
-        ys = ys[::stride]
-        xs = xs[::stride]
-
-    pixels = np.column_stack((xs, ys))
-    points = geometry.deproject_points(pixels, depth_m[ys, xs], K)
-
-    rng = np.random.default_rng(0)
-    n_pts = len(points)
-    best_inliers: np.ndarray | None = None
-    best_count = 0
-
-    for _ in range(num_iters):
-        idx = rng.choice(n_pts, size=3, replace=False)
-        p0, p1, p2 = points[idx[0]], points[idx[1]], points[idx[2]]
-        normal = np.cross(p1 - p0, p2 - p0)
-        norm = float(np.linalg.norm(normal))
-        if norm < 1e-6:
-            continue
-        normal = normal / norm
-        # Orient normal toward the camera.
-        if float(normal @ p0) > 0.0:
-            normal = -normal
-        # In RealSense camera coordinates Y is down, so an upward tabletop normal has negative Y.
-        if normal[1] >= -0.35:
-            continue
-        dists = np.abs((points - p0) @ normal)
-        inliers = dists <= inlier_thresh_m
-        count = int(np.count_nonzero(inliers))
-        if count > best_count:
-            best_count = count
-            best_inliers = inliers
-
-    min_inliers = max(80, int(0.08 * n_pts))
-    if best_inliers is None or best_count < min_inliers:
-        return None
-
-    inlier_pts = points[best_inliers]
-    centroid = np.mean(inlier_pts, axis=0)
-    _, _, vh = np.linalg.svd(inlier_pts - centroid, full_matrices=False)
-    normal = vh[-1]
-    normal = normal / np.linalg.norm(normal)
-    if float(normal @ centroid) > 0.0:
-        normal = -normal
-    if normal[1] >= -0.35:
-        return None
-    return normal, centroid
-
-
-def _world_from_plane(
-    normal_cam: np.ndarray,
-    point_on_plane_cam: np.ndarray,
-    artifact_centroid_cam: np.ndarray,
-) -> np.ndarray:
-    """Build T_world_cam with origin on the supporting plane under the artifact and Z pointing up."""
-    z_axis = normal_cam / np.linalg.norm(normal_cam)
-    x_raw = np.array([1.0, 0.0, 0.0], dtype=float) - float(z_axis[0]) * z_axis
-    x_norm = float(np.linalg.norm(x_raw))
-    if x_norm < 1e-6:
-        x_raw = np.array([0.0, 0.0, 1.0], dtype=float) - float(z_axis[2]) * z_axis
-        x_norm = float(np.linalg.norm(x_raw))
-    x_axis = x_raw / x_norm
-    y_axis = np.cross(z_axis, x_axis)
-    y_axis = y_axis / np.linalg.norm(y_axis)
-
-    origin_cam = artifact_centroid_cam - float((artifact_centroid_cam - point_on_plane_cam) @ z_axis) * z_axis
-    R_cam_world = np.column_stack((x_axis, y_axis, z_axis))
-    T_cam_world = geometry.make_transform(R_cam_world, origin_cam)
-    return geometry.invert_transform(T_cam_world)
 
 
 def _find_depth_cutoff(depths: np.ndarray, z_ref: float, max_object_depth_m: float = 0.60) -> float:
@@ -172,10 +67,10 @@ def extract_artifact_from_roi(
     K: np.ndarray,
     color_bgr: np.ndarray | None = None,
     margins: config.Margins | None = None,
-    table_clearance_m: float = 0.015,
+    object_depth_m: float | None = None,
     max_object_depth_m: float = 0.60,
 ) -> ArtifactExtraction:
-    """Extract the 3-D foreground artifact inside a 2-D ROI and compute its safety box."""
+    """Segment the visible front face inside a 2-D ROI and grow the 3-D artifact backward into depth."""
     del color_bgr  # Reserved for optional appearance refinement.
     depth = np.asarray(depth_median_m, dtype=np.float64)
     x0, y0, rw, rh = _clamp_roi(roi_px, depth.shape)
@@ -186,7 +81,7 @@ def extract_artifact_from_roi(
     if int(np.count_nonzero(roi_valid)) < 25:
         raise ArtifactExtractionError("selected ROI does not contain enough valid depth pixels")
 
-    # Initial foreground reference from the central 50% sub-window.
+    # Front depth reference from the central 50% sub-window.
     cy0, cy1 = rh // 4, max(rh // 4 + 1, rh - rh // 4)
     cx0, cx1 = rw // 4, max(rw // 4 + 1, rw - rw // 4)
     centre_crop = roi_depth[cy0:cy1, cx0:cx1]
@@ -196,27 +91,12 @@ def extract_artifact_from_roi(
     else:
         z_ref = float(np.percentile(roi_depth[roi_valid], 25))
 
-    plane = _fit_supporting_plane_ransac(depth, (x0, y0, rw, rh), K, z_ref)
-
     ry, rx = np.nonzero(roi_valid)
     roi_pixels = np.column_stack((rx + x0, ry + y0))
     pts_cam = geometry.deproject_points(roi_pixels, roi_depth[ry, rx], K)
 
-    if plane is not None:
-        n_up, p_plane = plane
-        heights = (pts_cam - p_plane) @ n_up
-        above_mask = heights > table_clearance_m
-        if int(np.count_nonzero(above_mask)) < 20:
-            raise ArtifactExtractionError("no foreground object found above supporting surface")
-        z_above = pts_cam[above_mask, 2]
-        z_ref_obj = float(np.percentile(z_above, 25))
-        z_cut = _find_depth_cutoff(z_above, z_ref_obj, max_object_depth_m=max_object_depth_m)
-        cand_mask = above_mask & (pts_cam[:, 2] <= z_cut)
-        world_source = "auto_plane"
-    else:
-        z_cut = _find_depth_cutoff(pts_cam[:, 2], z_ref, max_object_depth_m=max_object_depth_m)
-        cand_mask = pts_cam[:, 2] <= z_cut
-        world_source = "camera"
+    z_cut = _find_depth_cutoff(pts_cam[:, 2], z_ref, max_object_depth_m=max_object_depth_m)
+    cand_mask = (pts_cam[:, 2] >= z_ref - 0.05) & (pts_cam[:, 2] <= z_cut)
 
     roi_fg_u8 = np.zeros((rh, rw), dtype=np.uint8)
     roi_fg_u8[ry[cand_mask], rx[cand_mask]] = 255
@@ -255,34 +135,28 @@ def extract_artifact_from_roi(
     fg_pixels = np.column_stack((fx, fy))
     fg_depths = depth[fy, fx]
     fg_pts_cam = geometry.deproject_points(fg_pixels, fg_depths, K)
-    artifact_centroid_cam = np.median(fg_pts_cam, axis=0)
 
-    if world_source == "auto_plane" and plane is not None:
-        T_world_cam = _world_from_plane(plane[0], plane[1], artifact_centroid_cam)
-    else:
-        T_cam_world = geometry.make_transform(np.eye(3), artifact_centroid_cam)
-        T_world_cam = geometry.invert_transform(T_cam_world)
-
-    fg_pts_world = geometry.apply_transform(T_world_cam, fg_pts_cam)
-    lo = np.percentile(fg_pts_world, 2.0, axis=0)
-    hi = np.percentile(fg_pts_world, 98.0, axis=0)
-
-    if world_source == "auto_plane" and lo[2] <= 0.05:
-        lo[2] = 0.0
+    x_lo, x_hi = (float(v) for v in np.percentile(fg_pts_cam[:, 0], [2.0, 98.0]))
+    y_lo, y_hi = (float(v) for v in np.percentile(fg_pts_cam[:, 1], [2.0, 98.0]))
+    z_front = float(np.percentile(fg_pts_cam[:, 2], 2.0))
+    z_vis_back = float(np.percentile(fg_pts_cam[:, 2], 98.0))
 
     min_size_m = 0.03
-    for axis in range(3):
-        span = float(hi[axis] - lo[axis])
-        if span < min_size_m:
-            mid = float(lo[axis] + hi[axis]) / 2.0
-            lo[axis] = mid - min_size_m / 2.0
-            hi[axis] = mid + min_size_m / 2.0
-            if world_source == "auto_plane" and axis == 2 and lo[2] < 0.0:
-                hi[2] -= lo[2]
-                lo[2] = 0.0
+    if x_hi - x_lo < min_size_m:
+        mid_x = (x_lo + x_hi) / 2.0
+        x_lo, x_hi = mid_x - min_size_m / 2.0, mid_x + min_size_m / 2.0
+    if y_hi - y_lo < min_size_m:
+        mid_y = (y_lo + y_hi) / 2.0
+        y_lo, y_hi = mid_y - min_size_m / 2.0, mid_y + min_size_m / 2.0
 
-    centre = tuple(float(v) for v in (lo + hi) / 2.0)
-    size = tuple(float(v) for v in (hi - lo))
+    width_x = x_hi - x_lo
+    height_y = y_hi - y_lo
+    visible_depth_m = max(min_size_m, z_vis_back - z_front)
+    depth_z = max(min_size_m, float(object_depth_m)) if object_depth_m is not None else max(visible_depth_m, width_x)
+    z_back = z_front + depth_z
+
+    centre = ((x_lo + x_hi) / 2.0, (y_lo + y_hi) / 2.0, (z_front + z_back) / 2.0)
+    size = (width_x, height_y, depth_z)
     chosen_margins = margins if margins is not None else config.Margins()
 
     artifact = config.Artifact(
@@ -292,27 +166,37 @@ def extract_artifact_from_roi(
         roi_px=(x0, y0, rw, rh),
         margins=chosen_margins,
     )
-    T_tuple = tuple(tuple(float(v) for v in row) for row in T_world_cam)
-    world = config.World(T_world_cam=T_tuple, source=world_source)
-    safety_box = compute_safety_box(artifact, chosen_margins, world_source, table_clearance_m=table_clearance_m)
+    T_tuple = tuple(tuple(float(v) for v in row) for row in np.eye(4))
+    world = config.World(T_world_cam=T_tuple, source="camera")
+    safety_box = compute_safety_box(artifact, chosen_margins)
 
     return ArtifactExtraction(
         artifact=artifact,
         world=world,
         safety_box=safety_box,
         fg_mask=fg_mask,
+        front_depth_m=z_front,
+        visible_depth_m=visible_depth_m,
         median_depth_m=float(np.median(fg_depths)),
         point_count=int(fg_depths.size),
     )
 
 
+def with_object_depth(artifact: config.Artifact, object_depth_m: float) -> config.Artifact:
+    """Keep the artifact's measured front face fixed at z_front and grow its depth backward (+Z)."""
+    z_front = float(artifact.centre[2]) - float(artifact.size[2]) / 2.0
+    depth_z = max(0.03, float(object_depth_m))
+    new_centre = (float(artifact.centre[0]), float(artifact.centre[1]), z_front + depth_z / 2.0)
+    new_size = (float(artifact.size[0]), float(artifact.size[1]), depth_z)
+    return replace(artifact, centre=new_centre, size=new_size)
+
+
 def compute_safety_box(
     artifact: config.Artifact,
     margins: config.Margins | None = None,
-    world_source: str = "auto_plane",
-    table_clearance_m: float = 0.015,
+    min_z_m: float = 0.05,
 ) -> config.Box:
-    """Expand an artifact 3-D box by user safety margins, clamping bottom clearance on a plane."""
+    """Expand an artifact 3-D camera-frame box by user margins, clamping the near face to min_z_m."""
     m = margins if margins is not None else artifact.margins
     centre = np.asarray(artifact.centre, dtype=float)
     half = np.asarray(artifact.size, dtype=float) / 2.0
@@ -320,18 +204,15 @@ def compute_safety_box(
     hi = centre + half
 
     box_lo = np.array(
-        [lo[0] - m.side_x_m, lo[1] - m.depth_y_m, lo[2] - m.bottom_z_m],
+        [lo[0] - m.left_right_m, lo[1] - m.top_bottom_m, max(float(min_z_m), lo[2] - m.front_back_m)],
         dtype=float,
     )
     box_hi = np.array(
-        [hi[0] + m.side_x_m, hi[1] + m.depth_y_m, hi[2] + m.top_z_m],
+        [hi[0] + m.left_right_m, hi[1] + m.top_bottom_m, hi[2] + m.front_back_m],
         dtype=float,
     )
-
-    if world_source == "auto_plane":
-        box_lo[2] = max(box_lo[2], float(table_clearance_m))
-        if box_hi[2] < box_lo[2] + 0.02:
-            box_hi[2] = box_lo[2] + 0.02
+    if box_hi[2] < box_lo[2] + 0.02:
+        box_hi[2] = box_lo[2] + 0.02
 
     return config.Box(
         centre=tuple(float(v) for v in (box_lo + box_hi) / 2.0),

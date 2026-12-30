@@ -56,14 +56,14 @@ def test_artifact_and_margins_round_trip(tmp_path):
     base = config.load(config.DEFAULT_PATH)
     art = config.Artifact(
         configured=True,
-        centre=(0.02, -0.01, 0.11),
+        centre=(0.02, -0.01, 1.11),
         size=(0.18, 0.16, 0.22),
         roi_px=(200, 150, 120, 140),
-        margins=config.Margins(side_x_m=0.08, depth_y_m=0.12, top_z_m=0.20, bottom_z_m=0.02),
+        margins=config.Margins(left_right_m=0.08, top_bottom_m=0.12, front_back_m=0.15),
     )
     cfg = config.Config(
         intrinsics=base.intrinsics,
-        world=config.World(T_world_cam=base.world.T_world_cam, source="auto_plane"),
+        world=config.World(T_world_cam=base.world.T_world_cam, source="camera"),
         box=base.box,
         detection=base.detection,
         artifact=art,
@@ -87,7 +87,7 @@ def test_invalid_artifact_and_margins_rejected(tmp_path):
     base = yaml.safe_load(config.DEFAULT_PATH.read_text(encoding="utf-8"))
 
     bad_margin = yaml.safe_load(yaml.safe_dump(base))
-    bad_margin["artifact"]["margins"]["side_x_m"] = -0.01
+    bad_margin["artifact"]["margins"]["left_right_m"] = -0.01
     p1 = tmp_path / "bad_margin.yaml"
     p1.write_text(yaml.safe_dump(bad_margin), encoding="utf-8")
     with pytest.raises(config.ConfigError, match="artifact.margins"):
@@ -118,7 +118,7 @@ def test_has_saved_artifact_checks_config_and_background(tmp_path):
 
     configured = config.Config(
         intrinsics=base.intrinsics,
-        world=config.World(T_world_cam=base.world.T_world_cam, source="auto_plane"),
+        world=config.World(T_world_cam=base.world.T_world_cam, source="camera"),
         box=base.box,
         detection=base.detection,
         artifact=config.Artifact(configured=True, roi_px=(10, 10, 80, 80)),
