@@ -145,6 +145,14 @@ def _fake_realsense(devices, depth_scale=0.001):
     rs = types.SimpleNamespace()
     rs.stream = types.SimpleNamespace(depth="depth", color="color")
     rs.format = types.SimpleNamespace(z16="z16", bgr8="bgr8")
+    rs.option = types.SimpleNamespace(
+        emitter_enabled="emitter_enabled",
+        visual_preset="visual_preset",
+        filter_magnitude="filter_magnitude",
+        filter_smooth_alpha="filter_smooth_alpha",
+        filter_smooth_delta="filter_smooth_delta",
+        holes_fill="holes_fill",
+    )
     rs.log = []
 
     class Context:
@@ -162,9 +170,19 @@ def _fake_realsense(devices, depth_scale=0.001):
         def get_intrinsics(self):
             return Intr()
 
+    class DepthSensor:
+        def get_depth_scale(self):
+            return depth_scale
+
+        def supports(self, opt):
+            return True
+
+        def set_option(self, opt, val):
+            rs.log.append(("sensor_option", opt, val))
+
     class Profile:
         def get_device(self):
-            return types.SimpleNamespace(first_depth_sensor=lambda: types.SimpleNamespace(get_depth_scale=lambda: depth_scale))
+            return types.SimpleNamespace(first_depth_sensor=lambda: DepthSensor())
 
         def get_stream(self, kind):
             rs.log.append(("stream", kind))
@@ -196,12 +214,31 @@ def _fake_realsense(devices, depth_scale=0.001):
 
         def process(self, frameset):
             assert frameset == "frameset"
+            rs.log.append(("align_process",))
             return Aligned()
+
+    def _make_filter_cls(name):
+        class Filter:
+            def set_option(self, opt, val):
+                rs.log.append((f"{name}_option", opt, val))
+
+            def process(self, frame):
+                rs.log.append((name,))
+
+                def _as_depth():
+                    rs.log.append(("as_depth_frame",))
+                    return frame
+
+                return types.SimpleNamespace(as_depth_frame=_as_depth)
+
+        return Filter
 
     rs.context = Context
     rs.config = Config
     rs.pipeline = Pipeline
     rs.align = Align
+    rs.spatial_filter = _make_filter_cls("spatial")
+    rs.temporal_filter = _make_filter_cls("temporal")
     return rs
 
 
@@ -236,4 +273,35 @@ def test_realsense_timeout_raises_camera_error(monkeypatch):
     src._pipeline.wait_for_frames = boom
     with pytest.raises(CameraError, match="RealSense frame timeout"):
         src.read()
+    src.close()
+
+
+def test_realsense_applies_spatial_and_temporal_filters_and_preset(monkeypatch):
+    fake = _fake_realsense(devices=1)
+    monkeypatch.setitem(sys.modules, "pyrealsense2", fake)
+    src = RealSenseSource(warmup_frames=1, enable_filters=True)
+    assert ("sensor_option", "emitter_enabled", 1.0) in fake.log
+    assert ("sensor_option", "visual_preset", 1.0) in fake.log
+    assert ("align", "color") in fake.log
+    fake.log.clear()
+    src.read()
+    assert fake.log == [
+        ("align_process",),
+        ("spatial",),
+        ("as_depth_frame",),
+        ("temporal",),
+        ("as_depth_frame",),
+    ]
+    src.close()
+
+
+def test_realsense_can_disable_depth_filters(monkeypatch):
+    fake = _fake_realsense(devices=1)
+    monkeypatch.setitem(sys.modules, "pyrealsense2", fake)
+    src = RealSenseSource(warmup_frames=0, enable_filters=False)
+    fake.log.clear()
+    src.read()
+    assert fake.log == [("align_process",)]
+    assert ("spatial",) not in fake.log
+    assert ("temporal",) not in fake.log
     src.close()
