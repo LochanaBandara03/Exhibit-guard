@@ -50,3 +50,79 @@ def test_placeholder_warning_is_reported_until_replaced(tmp_path):
     assert config.placeholder_warnings(real) == [
         p for p in config.placeholder_warnings(cfg) if "world" in p
     ]
+
+
+def test_artifact_and_margins_round_trip(tmp_path):
+    base = config.load(config.DEFAULT_PATH)
+    art = config.Artifact(
+        configured=True,
+        centre=(0.02, -0.01, 0.11),
+        size=(0.18, 0.16, 0.22),
+        roi_px=(200, 150, 120, 140),
+        margins=config.Margins(side_x_m=0.08, depth_y_m=0.12, top_z_m=0.20, bottom_z_m=0.02),
+    )
+    cfg = config.Config(
+        intrinsics=base.intrinsics,
+        world=config.World(T_world_cam=base.world.T_world_cam, source="auto_plane"),
+        box=base.box,
+        detection=base.detection,
+        artifact=art,
+    )
+    path = tmp_path / "config.yaml"
+    config.save(cfg, path)
+    loaded = config.load(path)
+    assert loaded == cfg
+
+
+def test_legacy_yaml_without_artifact_defaults_unconfigured(tmp_path):
+    data = yaml.safe_load(config.DEFAULT_PATH.read_text(encoding="utf-8"))
+    data.pop("artifact", None)
+    path = tmp_path / "legacy.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    loaded = config.load(path)
+    assert loaded.artifact.configured is False
+
+
+def test_invalid_artifact_and_margins_rejected(tmp_path):
+    base = yaml.safe_load(config.DEFAULT_PATH.read_text(encoding="utf-8"))
+
+    bad_margin = yaml.safe_load(yaml.safe_dump(base))
+    bad_margin["artifact"]["margins"]["side_x_m"] = -0.01
+    p1 = tmp_path / "bad_margin.yaml"
+    p1.write_text(yaml.safe_dump(bad_margin), encoding="utf-8")
+    with pytest.raises(config.ConfigError, match="artifact.margins"):
+        config.load(p1)
+
+    bad_size = yaml.safe_load(yaml.safe_dump(base))
+    bad_size["artifact"]["size"] = [0.2, 0.0, 0.2]
+    p2 = tmp_path / "bad_size.yaml"
+    p2.write_text(yaml.safe_dump(bad_size), encoding="utf-8")
+    with pytest.raises(config.ConfigError, match="artifact.size"):
+        config.load(p2)
+
+    bad_roi = yaml.safe_load(yaml.safe_dump(base))
+    bad_roi["artifact"]["configured"] = True
+    bad_roi["artifact"]["roi_px"] = [10, 10, 0, 50]
+    p3 = tmp_path / "bad_roi.yaml"
+    p3.write_text(yaml.safe_dump(bad_roi), encoding="utf-8")
+    with pytest.raises(config.ConfigError, match="artifact.roi_px"):
+        config.load(p3)
+
+
+def test_has_saved_artifact_checks_config_and_background(tmp_path):
+    base = config.load(config.DEFAULT_PATH)
+    bg_path = tmp_path / "background.npz"
+    assert not config.has_saved_artifact(base, bg_path)
+    bg_path.write_bytes(b"placeholder")
+    assert not config.has_saved_artifact(base, bg_path)
+
+    configured = config.Config(
+        intrinsics=base.intrinsics,
+        world=config.World(T_world_cam=base.world.T_world_cam, source="auto_plane"),
+        box=base.box,
+        detection=base.detection,
+        artifact=config.Artifact(configured=True, roi_px=(10, 10, 80, 80)),
+    )
+    assert config.has_saved_artifact(configured, bg_path)
+    bg_path.unlink()
+    assert not config.has_saved_artifact(configured, bg_path)

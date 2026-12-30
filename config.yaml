@@ -35,3 +35,14 @@ detection:
   dwell_ms: 200.0            # about 6 frames at 30 fps
   cooldown_s: 2.0            # stops one reach creating several log entries
   box_margin_m: 0.015        # midpoint of the 1 to 2 cm plinth margin
+
+artifact:
+  configured: false
+  centre: [0.0, 0.0, 0.10]
+  size: [0.20, 0.20, 0.20]
+  roi_px: [0, 0, 0, 0]
+  margins:
+    side_x_m: 0.10
+    depth_y_m: 0.10
+    top_z_m: 0.15
+    bottom_z_m: 0.0

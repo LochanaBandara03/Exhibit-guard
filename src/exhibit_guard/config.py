@@ -8,6 +8,7 @@ import yaml
 
 DEFAULT_PATH = Path(__file__).resolve().parents[2] / "config.yaml"
 INTRINSICS_SOURCES = ("placeholder", "factory", "chessboard")
+WORLD_SOURCES = ("placeholder", "auto_plane", "camera", "marker")
 
 
 class ConfigError(ValueError):
@@ -55,11 +56,29 @@ class Detection:
 
 
 @dataclass(frozen=True)
+class Margins:
+    side_x_m: float = 0.10
+    depth_y_m: float = 0.10
+    top_z_m: float = 0.15
+    bottom_z_m: float = 0.0
+
+
+@dataclass(frozen=True)
+class Artifact:
+    configured: bool = False
+    centre: tuple = (0.0, 0.0, 0.10)
+    size: tuple = (0.20, 0.20, 0.20)
+    roi_px: tuple = (0, 0, 0, 0)
+    margins: Margins = Margins()
+
+
+@dataclass(frozen=True)
 class Config:
     intrinsics: Intrinsics
     world: World
     box: Box
     detection: Detection
+    artifact: Artifact = Artifact()
 
 
 def _section(data, name):
@@ -103,6 +122,32 @@ def _from_dict(data):
     world = _section(data, "world")
     box = _section(data, "box")
     det = _section(data, "detection")
+    artifact = Artifact()
+    if "artifact" in data and data["artifact"] is not None:
+        art = _section(data, "artifact")
+        margins = Margins()
+        if "margins" in art and art["margins"] is not None:
+            mar = _section(art, "margins")
+            margins = Margins(
+                side_x_m=_field(mar, "side_x_m", "artifact.margins", float),
+                depth_y_m=_field(mar, "depth_y_m", "artifact.margins", float),
+                top_z_m=_field(mar, "top_z_m", "artifact.margins", float),
+                bottom_z_m=_field(mar, "bottom_z_m", "artifact.margins", float),
+            )
+        roi_raw = _field(art, "roi_px", "artifact", list)
+        if len(roi_raw) != 4:
+            raise ConfigError("'artifact.roi_px' must have 4 numbers")
+        try:
+            roi_px = tuple(int(v) for v in roi_raw)
+        except (TypeError, ValueError) as err:
+            raise ConfigError(f"'artifact.roi_px' has an invalid value: {roi_raw!r}") from err
+        artifact = Artifact(
+            configured=bool(_field(art, "configured", "artifact", bool)),
+            centre=_vector(art, "centre", "artifact", 3),
+            size=_vector(art, "size", "artifact", 3),
+            roi_px=roi_px,
+            margins=margins,
+        )
     cfg = Config(
         intrinsics=Intrinsics(
             fx=_field(intr, "fx", "intrinsics", float),
@@ -130,6 +175,7 @@ def _from_dict(data):
             cooldown_s=_field(det, "cooldown_s", "detection", float),
             box_margin_m=_field(det, "box_margin_m", "detection", float),
         ),
+        artifact=artifact,
     )
     validate(cfg)
     return cfg
@@ -141,6 +187,10 @@ def validate(cfg):
         raise ConfigError(f"'intrinsics.source' must be one of {INTRINSICS_SOURCES}")
     if i.fx <= 0 or i.fy <= 0 or i.width <= 0 or i.height <= 0:
         raise ConfigError("'intrinsics' focal lengths and image size must be positive")
+    if cfg.world.source not in WORLD_SOURCES:
+        raise ConfigError(f"'world.source' must be one of {WORLD_SOURCES}")
+    if not np.all(np.isfinite(cfg.box.centre)) or not np.all(np.isfinite(cfg.box.size)):
+        raise ConfigError("'box' centre and size must be finite numbers")
     if any(s <= 0 for s in cfg.box.size):
         raise ConfigError("'box.size' must be positive in every axis")
     d = cfg.detection
@@ -148,6 +198,17 @@ def validate(cfg):
         raise ConfigError("'detection' background_k must be positive and the others non-negative")
     if d.dwell_ms < 0 or d.cooldown_s < 0 or d.box_margin_m < 0:
         raise ConfigError("'detection' timings and margin must be non-negative")
+    a = cfg.artifact
+    if not np.all(np.isfinite(a.centre)) or not np.all(np.isfinite(a.size)):
+        raise ConfigError("'artifact' centre and size must be finite numbers")
+    if any(s <= 0 for s in a.size):
+        raise ConfigError("'artifact.size' must be positive in every axis")
+    m = a.margins
+    margin_vals = (m.side_x_m, m.depth_y_m, m.top_z_m, m.bottom_z_m)
+    if not np.all(np.isfinite(margin_vals)) or any(v < 0 for v in margin_vals):
+        raise ConfigError("'artifact.margins' values must be finite and non-negative")
+    if a.configured and (a.roi_px[0] < 0 or a.roi_px[1] < 0 or a.roi_px[2] <= 0 or a.roi_px[3] <= 0):
+        raise ConfigError("'artifact.roi_px' must have non-negative origin and positive size when configured")
 
 
 def load(path=DEFAULT_PATH):
@@ -171,10 +232,14 @@ def save(cfg, path=DEFAULT_PATH):
     Path(path).write_text(yaml.safe_dump(_plain(asdict(cfg)), sort_keys=False), encoding="utf-8")
 
 
+def has_saved_artifact(cfg: Config, bg_path: str | Path) -> bool:
+    return (cfg.artifact.configured or cfg.world.source != "placeholder") and Path(bg_path).exists()
+
+
 def placeholder_warnings(cfg):
     warnings = []
     if cfg.intrinsics.source == "placeholder":
         warnings.append("intrinsics are a placeholder; replace with the real camera's values")
-    if cfg.world.source == "placeholder":
+    if cfg.world.source == "placeholder" and not cfg.artifact.configured:
         warnings.append("world transform is a placeholder; run marker calibration")
     return warnings
