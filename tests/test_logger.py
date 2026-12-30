@@ -1,11 +1,12 @@
 import csv
+from datetime import datetime
 
 import numpy as np
 
 from exhibit_guard import config
 from exhibit_guard.alarm import AlarmState
 from exhibit_guard.detection import Blob, GuardResult
-from exhibit_guard.logger import CSV_HEADER, EventLogger
+from exhibit_guard.logger import CSV_HEADER, DATETIME_FMT, EventLogger
 from exhibit_guard.sources import Frame
 
 
@@ -63,5 +64,7 @@ def test_event_logger_writes_csv_and_images(tmp_path):
     assert rows[0] == CSV_HEADER
     assert len(rows) == 2
     assert rows[1][0] == "1"
+    datetime.strptime(rows[1][1], DATETIME_FMT)
+    datetime.strptime(rows[1][2], DATETIME_FMT)
     assert rows[1][3] == "1.200"
     assert rows[1][4] == "42.50"

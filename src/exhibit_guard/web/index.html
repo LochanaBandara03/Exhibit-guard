@@ -984,10 +984,11 @@
           const item = document.createElement("div");
           item.className = "event-item";
           const reason = (ev.reason || "intrusion").toUpperCase().replaceAll("_", " ");
+          const timeTxt = ev.start_time ? `${ev.start_time} · ` : "";
           item.innerHTML = `
             <div>
               <strong>#${ev.id} — ${reason}</strong>
-              <div class="sub">${ev.area_cm2.toFixed(0)} cm² · ${ev.duration_s.toFixed(1)}s · t=${ev.start_s.toFixed(1)}s</div>
+              <div class="sub">${timeTxt}${ev.duration_s.toFixed(1)}s · ${ev.area_cm2.toFixed(0)} cm²</div>
             </div>
             <span style="color:var(--muted);font-size:12px">View</span>
           `;

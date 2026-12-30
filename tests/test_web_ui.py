@@ -208,9 +208,11 @@ def test_events_api_and_path_traversal_blocked(tmp_path):
         with (events_dir / "events.csv").open("w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(
-                ["id", "start_s", "end_s", "duration_s", "area_cm2", "nearest_x_m", "nearest_y_m", "nearest_z_m", "reason"]
+                ["id", "start_time", "end_time", "duration_s", "area_cm2", "nearest_x_m", "nearest_y_m", "nearest_z_m", "reason"]
             )
-            writer.writerow([1, "1.200", "2.700", "1.500", "42.50", "0.0100", "0.0200", "1.0500", "intrusion"])
+            writer.writerow(
+                [1, "2026-12-30 22:20:01", "2026-12-30 22:20:03", "1.500", "42.50", "0.0100", "0.0200", "1.0500", "intrusion"]
+            )
 
         cv2.imwrite(str(events_dir / "0001_color.jpg"), np.zeros((48, 64, 3), dtype=np.uint8))
         cv2.imwrite(str(events_dir / "0001_depth.png"), np.full((48, 64), 1200, dtype=np.uint16))
@@ -220,6 +222,8 @@ def test_events_api_and_path_traversal_blocked(tmp_path):
         assert len(data["events"]) == 1
         ev = data["events"][0]
         assert ev["id"] == 1
+        assert ev["start_time"] == "2026-12-30 22:20:01"
+        assert ev["end_time"] == "2026-12-30 22:20:03"
         assert ev["reason"] == "intrusion"
         assert ev["color_url"] == "/api/events/0001_color.jpg"
         assert ev["depth_url"] == "/api/events/0001_depth.png?colorize=1"

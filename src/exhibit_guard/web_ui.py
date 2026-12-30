@@ -422,8 +422,8 @@ class WebGuardSession:
                 rows.append(
                     {
                         "id": ev_id,
-                        "start_s": float(row.get("start_s", 0.0) or 0.0),
-                        "end_s": float(row.get("end_s", 0.0) or 0.0),
+                        "start_time": row.get("start_time") or row.get("start_s") or "",
+                        "end_time": row.get("end_time") or row.get("end_s") or "",
                         "duration_s": float(row.get("duration_s", 0.0) or 0.0),
                         "area_cm2": float(row.get("area_cm2", 0.0) or 0.0),
                         "reason": row.get("reason") or "intrusion",
