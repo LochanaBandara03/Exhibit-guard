@@ -27,6 +27,7 @@ class TrackedState:
     bbox_px: tuple[int, int, int, int]
     in_home_zone: bool
     lost_duration_s: float
+    unconfirmed_after_loss: bool = False
 
 
 class ArtifactTracker:
@@ -51,6 +52,8 @@ class ArtifactTracker:
         self._last_z_front = float(ref.init_front_depth_m)
         self._lost_since: float | None = None
         self._last_status = TrackStatus.TRACKING
+        self._was_lost = False
+        self._unconfirmed_after_loss = False
         self._frame_idx = 0
 
         self._orb = cv2.ORB_create(nfeatures=500, fastThreshold=10, edgeThreshold=10)
@@ -177,6 +180,11 @@ class ArtifactTracker:
             return TrackStatus.LOST, lost_dur
         return TrackStatus.OCCLUDED, lost_dur
 
+    def confirm_artifact(self) -> None:
+        """Clear the unconfirmed-after-loss flag after operator verification."""
+        self._unconfirmed_after_loss = False
+        self._was_lost = False
+
     def update(self, color_bgr: np.ndarray, depth_m: np.ndarray, timestamp_s: float) -> TrackedState:
         """Update tracked 3-D artifact pose from aligned RGB-D frame."""
         self._frame_idx += 1
@@ -185,6 +193,8 @@ class ArtifactTracker:
 
         if self._is_front_occluded(depth_m):
             status, lost_dur = self._handle_unavailable(ts)
+            if status == TrackStatus.LOST:
+                self._was_lost = True
             self._last_status = status
             safety = artifact.compute_safety_box(self._current_artifact, self.cfg.artifact.margins)
             return TrackedState(
@@ -195,6 +205,7 @@ class ArtifactTracker:
                 bbox_px=self._current_bbox,
                 in_home_zone=self._check_in_home(self._current_artifact),
                 lost_duration_s=lost_dur,
+                unconfirmed_after_loss=self._unconfirmed_after_loss,
             )
 
         bx, by, bw, bh = self._current_bbox
@@ -276,8 +287,13 @@ class ArtifactTracker:
         if tracked_ok:
             status = TrackStatus.TRACKING
             lost_dur = 0.0
+            if self._was_lost:
+                self._unconfirmed_after_loss = True
+                self._was_lost = False
         else:
             status, lost_dur = self._handle_unavailable(ts)
+            if status == TrackStatus.LOST:
+                self._was_lost = True
 
         self._last_status = status
         safety = artifact.compute_safety_box(self._current_artifact, self.cfg.artifact.margins)
@@ -289,4 +305,5 @@ class ArtifactTracker:
             bbox_px=self._current_bbox,
             in_home_zone=self._check_in_home(self._current_artifact),
             lost_duration_s=lost_dur,
+            unconfirmed_after_loss=self._unconfirmed_after_loss,
         )

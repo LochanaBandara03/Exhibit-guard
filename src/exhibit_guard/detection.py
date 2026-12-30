@@ -322,6 +322,7 @@ class GuardResult:
     track_status: str | None = None
     track_confidence: float = 1.0
     in_home_zone: bool = True
+    unconfirmed_after_loss: bool = False
 
 
 def effective_safety_box(cfg: Config) -> geometry.Box:
@@ -470,6 +471,10 @@ class DynamicGuard:
         self.tracker = CentroidTracker()
         self.alarm = AlarmMachine(cfg.detection.dwell_ms, cfg.detection.cooldown_s)
 
+    def confirm_artifact(self) -> None:
+        """Clear the unconfirmed-after-loss flag after operator verification."""
+        self.artifact_tracker.confirm_artifact()
+
     def _active_safety_box(self, raw_box: config.Box) -> geometry.Box:
         cx, cy, cz = raw_box.centre
         sx, sy, sz = raw_box.size
@@ -569,4 +574,5 @@ class DynamicGuard:
             track_status=tstate.status.value,
             track_confidence=tstate.confidence,
             in_home_zone=tstate.in_home_zone,
+            unconfirmed_after_loss=tstate.unconfirmed_after_loss,
         )

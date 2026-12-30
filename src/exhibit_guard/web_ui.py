@@ -1,4 +1,4 @@
-"""Zero-dependency local Web UI server for Exhibit Guard (Setup + Static & Dynamic Monitoring)."""
+"""Zero-dependency local Web UI server for Exhibit Guard (Setup + Dynamic Monitoring)."""
 
 import csv
 from dataclasses import replace
@@ -20,7 +20,6 @@ from exhibit_guard.alarm import AlarmReason, AlarmState
 from exhibit_guard.detection import (
     BackgroundModel,
     DynamicGuard,
-    Guard,
     GuardResult,
     clean_depth,
 )
@@ -82,7 +81,6 @@ class WebGuardSession:
         events_dir: Path,
         learn_frames: int = 30,
         default_margin_cm: float = 10.0,
-        initial_dynamic: bool = False,
         initial_beep: bool = True,
     ):
         self.cfg_path = Path(cfg_path)
@@ -123,9 +121,8 @@ class WebGuardSession:
         }
 
         # Monitor state
-        self.dynamic_mode: bool = bool(initial_dynamic or self.cfg.tracking.enabled)
         self.beep_enabled: bool = bool(initial_beep)
-        self.guard: Guard | DynamicGuard | None = None
+        self.guard: DynamicGuard | None = None
         self.logger: EventLogger | None = None
         self.last_result: GuardResult | None = None
         self.last_ts: float | None = None
@@ -167,18 +164,13 @@ class WebGuardSession:
             self.logger.close(self.last_ts)
         self.logger = EventLogger(events_dir=self.events_dir)
         self.last_result = None
-        if self.dynamic_mode:
-            if not self.ref_path.exists():
-                raise FileNotFoundError(
-                    f"no artifact reference found at {self.ref_path.name}; complete Setup once to save it"
-                )
-            ref = artifact.load_artifact_reference(self.ref_path)
-            self.guard = DynamicGuard(self.cfg, ref)
-            self.status_msg = "Dynamic tracking guard active."
-        else:
-            bg_model = BackgroundModel.load(self.bg_path) if self.bg_path.exists() else None
-            self.guard = Guard(self.cfg, bg_model=bg_model, learn_frames=self.learn_frames)
-            self.status_msg = "Static 3-D guard active."
+        if not self.ref_path.exists():
+            raise FileNotFoundError(
+                f"no artifact reference found at {self.ref_path.name}; complete Setup once to save it"
+            )
+        ref = artifact.load_artifact_reference(self.ref_path)
+        self.guard = DynamicGuard(self.cfg, ref)
+        self.status_msg = "Dynamic 3-D guard active."
 
     def start_source(
         self,
@@ -187,7 +179,6 @@ class WebGuardSession:
         recording_path: str = "",
         realtime: bool = False,
         loop: bool = True,
-        dynamic: bool | None = None,
     ) -> dict:
         self.stop_source()
 
@@ -195,8 +186,6 @@ class WebGuardSession:
         try:
             with self._lock:
                 self.cfg = app._sync_intrinsics(config.load(self.cfg_path), src_obj)
-                if dynamic is not None:
-                    self.dynamic_mode = bool(dynamic)
                 self.source_kind = source
                 self.source_label = label
                 self.scenario = scenario
@@ -217,12 +206,7 @@ class WebGuardSession:
                 self._stop_event = threading.Event()
                 self.running = True
 
-                can_monitor = config.has_saved_artifact(self.cfg, self.bg_path)
-                if can_monitor and self.dynamic_mode and not self.ref_path.exists():
-                    # Fall back to static guard if artifact_ref.npz is missing so monitoring still starts.
-                    self.dynamic_mode = False
-                    self.error_msg = "artifact_ref.npz not found — switched to Static mode."
-
+                can_monitor = config.has_saved_artifact(self.cfg, self.bg_path) and self.ref_path.exists()
                 if can_monitor:
                     self.mode = "MONITOR"
                     self._init_monitor_locked()
@@ -380,31 +364,15 @@ class WebGuardSession:
             self._init_monitor_locked()
             return self.get_state()
 
-    def set_monitor_mode(self, dynamic: bool) -> dict:
-        with self._lock:
-            want_dynamic = bool(dynamic)
-            if want_dynamic and not self.ref_path.exists():
-                raise FileNotFoundError(
-                    f"no artifact reference found at {self.ref_path.name}; complete Setup first"
-                )
-            self.dynamic_mode = want_dynamic
-            self.error_msg = None
-            if self.mode == "MONITOR" and self.running:
-                self._init_monitor_locked()
-            else:
-                self.status_msg = f"Monitor mode set to {'Dynamic' if want_dynamic else 'Static'}."
-            return self.get_state()
-
-    def relearn_background(self) -> dict:
+    def confirm_artifact(self) -> dict:
         with self._lock:
             if self.mode != "MONITOR" or self.guard is None:
                 raise ValueError("not currently in monitor mode")
-            if isinstance(self.guard, Guard):
-                self.guard.reset_background()
-                self.status_msg = "Re-learning static background..."
-                self.error_msg = None
-            else:
-                raise ValueError("re-learn background is only available in Static mode")
+            self.guard.confirm_artifact()
+            if self.last_result is not None:
+                self.last_result = replace(self.last_result, unconfirmed_after_loss=False)
+            self.error_msg = None
+            self.status_msg = "Artifact confirmed by operator."
             return self.get_state()
 
     def update_settings(
@@ -484,13 +452,12 @@ class WebGuardSession:
             monitor = {
                 "state": res.state.value if res is not None else AlarmState.IDLE.value,
                 "reason": res.alarm_reason.value if res is not None else AlarmReason.NONE.value,
-                "bg_ready": res.bg_ready if res is not None else False,
-                "bg_progress": round(res.bg_progress, 3) if res is not None else 0.0,
                 "view_blocked": bool(res.view_blocked) if res is not None else False,
                 "blob_count": len(res.blobs) if res is not None else 0,
                 "track_status": res.track_status if res is not None else None,
                 "track_confidence": round(res.track_confidence, 3) if res is not None else 0.0,
                 "in_home_zone": bool(res.in_home_zone) if res is not None else True,
+                "unconfirmed_after_loss": bool(res.unconfirmed_after_loss) if res is not None else False,
             }
 
             return {
@@ -509,7 +476,6 @@ class WebGuardSession:
                 "margins_cm": {k: round(v, 1) for k, v in self.margins_cm.items()},
                 "artifact_size_cm": art_size_cm,
                 "safety_size_cm": safety_size_cm,
-                "dynamic_mode": self.dynamic_mode,
                 "beep_enabled": self.beep_enabled,
                 "depth_floor_mm": round(self.cfg.detection.depth_floor_m * 1000.0, 1),
                 "min_area_cm2": round(self.cfg.detection.min_blob_area_cm2, 1),
@@ -839,7 +805,6 @@ class WebGuardServer:
                             recording_path=str(data.get("recording_path", "")),
                             realtime=bool(data.get("realtime", False)),
                             loop=bool(data.get("loop", True)),
-                            dynamic=None if "dynamic" not in data else bool(data["dynamic"]),
                         )
                     elif path == "/api/source/stop":
                         state = session.stop_source()
@@ -862,10 +827,8 @@ class WebGuardServer:
                         )
                     elif path == "/api/setup/save":
                         state = session.save_setup()
-                    elif path == "/api/monitor/mode":
-                        state = session.set_monitor_mode(bool(data.get("dynamic", False)))
-                    elif path == "/api/monitor/relearn_bg":
-                        state = session.relearn_background()
+                    elif path == "/api/monitor/confirm":
+                        state = session.confirm_artifact()
                     elif path == "/api/monitor/settings":
                         state = session.update_settings(
                             beep=data.get("beep"),
@@ -911,7 +874,6 @@ def run_web_ui(
     no_browser: bool = False,
     learn_frames: int = 30,
     default_margin_cm: float = 10.0,
-    initial_dynamic: bool = False,
     initial_beep: bool = True,
     auto_source: str | None = None,
     scenario: str = "empty",
@@ -923,7 +885,6 @@ def run_web_ui(
         events_dir=events_dir,
         learn_frames=learn_frames,
         default_margin_cm=default_margin_cm,
-        initial_dynamic=initial_dynamic,
         initial_beep=initial_beep,
     )
     server = WebGuardServer(session, host=host, port=port)

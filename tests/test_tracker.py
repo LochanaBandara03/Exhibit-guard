@@ -86,11 +86,27 @@ def test_tracker_reports_lost_after_timeout_and_recovers():
     empty_bgr = np.full((480, 640, 3), (225, 225, 225), dtype=np.uint8)
     empty_depth = np.full((480, 640), 2.4, dtype=np.float64)
 
-    st1 = tracker.update(empty_bgr, empty_depth, timestamp_s=0.1)
+    # Brief occlusion that recovers before timeout must NOT flag unconfirmed_after_loss.
+    st_brief = tracker.update(empty_bgr, empty_depth, timestamp_s=0.05)
+    assert st_brief.status == TrackStatus.OCCLUDED
+    assert st_brief.unconfirmed_after_loss is False
+    bgr_ret, depth_ret = _make_scene(270, 180, 100, 120, 1.10, textured=True)
+    st_ok = tracker.update(bgr_ret, depth_ret, timestamp_s=0.10)
+    assert st_ok.status == TrackStatus.TRACKING
+    assert st_ok.unconfirmed_after_loss is False
+
+    # Missing longer than lost_timeout_s -> LOST -> returned artifact flagged until confirmed.
+    st1 = tracker.update(empty_bgr, empty_depth, timestamp_s=0.2)
     assert st1.status == TrackStatus.OCCLUDED
-    st2 = tracker.update(empty_bgr, empty_depth, timestamp_s=0.5)
+    assert st1.unconfirmed_after_loss is False
+    st2 = tracker.update(empty_bgr, empty_depth, timestamp_s=0.6)
     assert st2.status == TrackStatus.LOST
 
-    bgr_ret, depth_ret = _make_scene(270, 180, 100, 120, 1.10, textured=True)
-    st3 = tracker.update(bgr_ret, depth_ret, timestamp_s=0.6)
+    st3 = tracker.update(bgr_ret, depth_ret, timestamp_s=0.7)
     assert st3.status == TrackStatus.TRACKING
+    assert st3.unconfirmed_after_loss is True
+
+    tracker.confirm_artifact()
+    st4 = tracker.update(bgr_ret, depth_ret, timestamp_s=0.8)
+    assert st4.status == TrackStatus.TRACKING
+    assert st4.unconfirmed_after_loss is False

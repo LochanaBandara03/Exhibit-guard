@@ -85,6 +85,9 @@ def test_index_html_served(tmp_path):
             html = resp.read().decode("utf-8")
             assert "Exhibit Guard" in html
             assert "roiCanvas" in html
+            assert "modeStaticBtn" not in html
+            assert "relearnBgBtn" not in html
+            assert "confirmArtifactBtn" in html
     finally:
         server.shutdown()
         thread.join(timeout=3)
@@ -143,25 +146,25 @@ def test_full_setup_and_monitor_workflow_over_http(tmp_path):
         status, state = _http_json(f"{server.url}/api/setup/save", method="POST")
         assert status == 200
         assert state["mode"] == "MONITOR"
+        assert "dynamic_mode" not in state
         assert cfg_path.exists()
         assert bg_path.exists()
         assert (tmp_path / "artifact_ref.npz").exists()
 
-        status, state = _http_json(
-            f"{server.url}/api/monitor/mode",
-            method="POST",
-            body={"dynamic": True},
-        )
-        assert status == 200
-        assert state["dynamic_mode"] is True
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            _, state = _http_json(f"{server.url}/api/state")
+            if state["monitor"]["track_status"] is not None:
+                break
+            time.sleep(0.05)
+        assert state["monitor"]["track_status"] is not None
 
-        status, state = _http_json(
-            f"{server.url}/api/monitor/mode",
-            method="POST",
-            body={"dynamic": False},
-        )
-        assert status == 200
-        assert state["dynamic_mode"] is False
+        for removed_route in ("/api/monitor/mode", "/api/monitor/relearn_bg"):
+            try:
+                _http_json(f"{server.url}{removed_route}", method="POST", body={})
+                raise AssertionError(f"expected HTTP 404 for removed route {removed_route}")
+            except HTTPError as err:
+                assert err.code == 404
 
         status, state = _http_json(
             f"{server.url}/api/monitor/settings",
@@ -179,10 +182,20 @@ def test_full_setup_and_monitor_workflow_over_http(tmp_path):
             chunk = resp.read(2048)
             assert b"\xff\xd8" in chunk
 
+        status, state = _http_json(f"{server.url}/api/monitor/confirm", method="POST")
+        assert status == 200
+        assert state["monitor"]["unconfirmed_after_loss"] is False
+
         status, state = _http_json(f"{server.url}/api/source/stop", method="POST")
         assert status == 200
         assert state["mode"] == "IDLE"
         assert state["running"] is False
+
+        try:
+            _http_json(f"{server.url}/api/monitor/confirm", method="POST")
+            raise AssertionError("expected HTTP 400 when confirming while IDLE")
+        except HTTPError as err:
+            assert err.code == 400
     finally:
         server.shutdown()
         thread.join(timeout=3)

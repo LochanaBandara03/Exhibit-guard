@@ -71,6 +71,7 @@
       color: var(--muted);
     }
     .pill.live { color: var(--green); border-color: rgba(34, 197, 94, 0.45); background: rgba(34, 197, 94, 0.1); }
+    .pill.warn { color: var(--yellow); border-color: rgba(234, 179, 8, 0.55); background: rgba(234, 179, 8, 0.14); }
     .pill.setup { color: var(--cyan); border-color: rgba(6, 182, 212, 0.45); background: rgba(6, 182, 212, 0.1); }
     .pill.alarm { color: #fff; border-color: var(--red); background: var(--red); }
 
@@ -400,6 +401,20 @@
       border: 1px solid var(--border);
       background: #0a0e14;
     }
+    .warn-banner {
+      background: rgba(234, 179, 8, 0.12);
+      border: 1px solid rgba(234, 179, 8, 0.5);
+      border-radius: 8px;
+      padding: 9px 10px;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12.5px;
+      color: #fde68a;
+    }
+    .warn-banner.show { display: flex; }
+    button.warn { background: rgba(234, 179, 8, 0.2); border-color: rgba(234, 179, 8, 0.6); color: #fef08a; }
+    button.warn:hover:not(:disabled) { background: rgba(234, 179, 8, 0.34); }
     .muted-note { color: var(--muted); font-size: 12px; line-height: 1.45; }
   </style>
 </head>
@@ -476,16 +491,14 @@
         </div>
 
         <div class="card">
-          <div class="card-title">Tracking Mode</div>
-          <div class="segmented">
-            <button id="modeStaticBtn" class="active">Static</button>
-            <button id="modeDynamicBtn">Dynamic</button>
+          <div class="card-title">Artifact Tracking</div>
+          <div class="track-meta">
+            <span id="trackStatusTxt">—</span>
+            <span id="homeZoneTxt">—</span>
           </div>
-          <div id="trackInfo" style="display:none">
-            <div class="track-meta">
-              <span id="trackStatusTxt">TRACKING (100%)</span>
-              <span id="homeZoneTxt">IN HOME ZONE</span>
-            </div>
+          <div id="unconfirmedBanner" class="warn-banner">
+            <span>Returned after loss — not confirmed</span>
+            <button id="confirmArtifactBtn" class="warn">Confirm Artifact</button>
           </div>
         </div>
 
@@ -493,9 +506,8 @@
           <div class="card-title">Controls</div>
           <div class="btn-row">
             <button id="reselectBtn">Re-select Artifact</button>
-            <button id="relearnBgBtn">Re-learn BG</button>
+            <button id="beepBtn">Beep: On</button>
           </div>
-          <button id="beepBtn">Beep: On</button>
         </div>
 
         <div class="card">
@@ -811,24 +823,6 @@
     });
 
     // Monitor actions
-    el("modeStaticBtn").addEventListener("click", async () => {
-      try {
-        showError(null);
-        applyState(await apiPost("/api/monitor/mode", { dynamic: false }));
-      } catch (err) {
-        showError(err.message);
-      }
-    });
-
-    el("modeDynamicBtn").addEventListener("click", async () => {
-      try {
-        showError(null);
-        applyState(await apiPost("/api/monitor/mode", { dynamic: true }));
-      } catch (err) {
-        showError(err.message);
-      }
-    });
-
     el("reselectBtn").addEventListener("click", async () => {
       try {
         showError(null);
@@ -841,10 +835,10 @@
       }
     });
 
-    el("relearnBgBtn").addEventListener("click", async () => {
+    el("confirmArtifactBtn").addEventListener("click", async () => {
       try {
         showError(null);
-        applyState(await apiPost("/api/monitor/relearn_bg"));
+        applyState(await apiPost("/api/monitor/confirm"));
       } catch (err) {
         showError(err.message);
       }
@@ -1039,7 +1033,13 @@
       pill.textContent = s.mode.replace("SETUP_", "SETUP · ");
       pill.className = "pill";
       if (s.mode === "MONITOR") {
-        pill.classList.add(s.monitor.state === "ALARM" ? "alarm" : "live");
+        if (s.monitor.state === "ALARM") {
+          pill.classList.add("alarm");
+        } else if (s.monitor.unconfirmed_after_loss) {
+          pill.classList.add("warn");
+        } else {
+          pill.classList.add("live");
+        }
       } else if (s.mode.startsWith("SETUP_")) {
         pill.classList.add("setup");
       }
@@ -1106,13 +1106,13 @@
       if (s.mode !== "MONITOR") {
         sc.classList.add("idle");
         sv.textContent = s.mode === "IDLE" ? "IDLE" : "SETUP";
-      } else if (!m.bg_ready) {
-        sc.classList.add("learning");
-        sv.textContent = `LEARNING BG ${Math.round(m.bg_progress * 100)}%`;
       } else if (m.state === "ALARM") {
         sc.classList.add("alarm");
         const reason = (m.reason && m.reason !== "none") ? m.reason.toUpperCase().replaceAll("_", " ") : "INTRUSION";
         sv.textContent = `ALARM: ${reason}`;
+      } else if (m.unconfirmed_after_loss) {
+        sc.classList.add("suspect");
+        sv.textContent = "UNCONFIRMED AFTER LOSS";
       } else if (m.state === "SUSPECT") {
         sc.classList.add("suspect");
         sv.textContent = "SUSPECT";
@@ -1121,22 +1121,21 @@
         sv.textContent = "PROTECTED · CLEAR";
       }
 
-      el("modeStaticBtn").classList.toggle("active", !s.dynamic_mode);
-      el("modeDynamicBtn").classList.toggle("active", s.dynamic_mode);
-      el("modeDynamicBtn").disabled = !s.has_artifact_ref && !s.dynamic_mode;
+      el("unconfirmedBanner").classList.toggle("show", s.mode === "MONITOR" && Boolean(m.unconfirmed_after_loss));
+
       el("reselectBtn").disabled = !s.running;
-      el("relearnBgBtn").disabled = s.mode !== "MONITOR" || s.dynamic_mode;
       el("beepBtn").textContent = `Beep: ${s.beep_enabled ? "On" : "Off"}`;
 
-      const trackBox = el("trackInfo");
       if (s.mode === "MONITOR" && m.track_status) {
-        trackBox.style.display = "";
         el("trackStatusTxt").textContent = `${m.track_status} (${Math.round(m.track_confidence * 100)}%)`;
         el("trackStatusTxt").style.color = m.track_status === "TRACKING" ? "var(--green)" : "var(--yellow)";
         el("homeZoneTxt").textContent = m.in_home_zone ? "IN HOME ZONE" : "OUT OF ZONE";
         el("homeZoneTxt").style.color = m.in_home_zone ? "var(--green)" : "var(--red)";
       } else {
-        trackBox.style.display = "none";
+        el("trackStatusTxt").textContent = "—";
+        el("trackStatusTxt").style.color = "var(--muted)";
+        el("homeZoneTxt").textContent = "—";
+        el("homeZoneTxt").style.color = "var(--muted)";
       }
     }
 

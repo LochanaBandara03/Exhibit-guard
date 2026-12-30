@@ -13,7 +13,6 @@ from exhibit_guard.alarm import AlarmReason, AlarmState
 from exhibit_guard.detection import (
     BackgroundModel,
     DynamicGuard,
-    Guard,
     GuardResult,
     clean_depth,
     effective_safety_box,
@@ -87,18 +86,19 @@ def _draw_guard_rgb(
     vis = frame_color.copy()
     box = res.active_safety_box if res.active_safety_box is not None else effective_safety_box(cfg)
     box_color = GREEN_BGR
-    if res.state == AlarmState.SUSPECT:
-        box_color = YELLOW_BGR
-    elif res.state == AlarmState.ALARM:
+    if res.state == AlarmState.ALARM:
         box_color = (0, 0, 255)
+    elif res.state == AlarmState.SUSPECT or res.unconfirmed_after_loss:
+        box_color = YELLOW_BGR
     T = cfg.world.matrix()
     K = cfg.intrinsics.matrix()
     if res.home_box is not None:
         geometry.draw_box_wireframe(vis, res.home_box, T, K, color=GREY_BGR, thickness=1, depth_m=depth_m)
     tracked_art = res.tracked_artifact if res.tracked_artifact is not None else (cfg.artifact if cfg.artifact.configured else None)
     if tracked_art is not None:
+        art_color = (0, 165, 255) if res.unconfirmed_after_loss else CYAN_BGR
         art_box = geometry.Box(centre=tracked_art.centre, size=tracked_art.size, yaw=0.0)
-        geometry.draw_box_wireframe(vis, art_box, T, K, color=CYAN_BGR, thickness=1, depth_m=depth_m)
+        geometry.draw_box_wireframe(vis, art_box, T, K, color=art_color, thickness=1, depth_m=depth_m)
     geometry.draw_box_wireframe(vis, box, T, K, color=box_color, thickness=2, depth_m=depth_m)
 
     for track in res.tracks:
@@ -122,6 +122,9 @@ def _draw_guard_rgb(
         status = f"ALARM: {reason_lbl}!"
         status_color = (0, 0, 255)
         cv2.rectangle(vis, (0, 0), (vis.shape[1] - 1, 45), (0, 0, 200), -1)
+    elif res.unconfirmed_after_loss:
+        status = "UNCONFIRMED AFTER LOSS"
+        status_color = YELLOW_BGR
     else:
         status = f"STATE: {res.state.value}"
         status_color = box_color
@@ -136,15 +139,18 @@ def _draw_guard_rgb(
         2,
     )
     if res.track_status is not None:
-        trk_color = GREEN_BGR if res.track_status == "TRACKING" and res.in_home_zone else (0, 140, 255)
+        trk_ok = res.track_status == "TRACKING" and res.in_home_zone and not res.unconfirmed_after_loss
+        trk_color = GREEN_BGR if trk_ok else (0, 140, 255)
         trk_txt = f"TRACK: {res.track_status} ({int(res.track_confidence * 100)}%)"
         if not res.in_home_zone:
             trk_txt += " | OUT OF ZONE"
+        if res.unconfirmed_after_loss:
+            trk_txt += " | UNCONFIRMED AFTER LOSS"
         cv2.putText(vis, trk_txt, (12, 62), cv2.FONT_HERSHEY_SIMPLEX, 0.58, trk_color, 2)
     elif res.view_blocked:
         cv2.putText(vis, "VIEW BLOCKED", (12, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 140, 255), 2)
     if show_hint:
-        hint = "Q: quit" if res.track_status is not None else "B: re-learn BG | Q: quit"
+        hint = "C: confirm artifact | Q: quit" if res.unconfirmed_after_loss else "Q: quit"
         cv2.putText(vis, hint, (12, vis.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (220, 220, 220), 1)
     return vis
 
@@ -157,37 +163,26 @@ def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Co
 def run_guard(
     source,
     cfg: config.Config,
-    bg_path: Path,
     events_dir: Path,
-    learn_frames: int = 30,
     display: bool = True,
     beep: bool = True,
     max_frames: int | None = None,
-    verify_startup: bool = True,
-    dynamic: bool = False,
     ref_path: Path | None = None,
 ) -> int:
-    """Run Guard mode (static or dynamic tracking) over any DepthSource; returns number of alarms triggered."""
+    """Run dynamic 3-D Guard mode over any DepthSource; returns number of alarms triggered."""
     cfg = _sync_intrinsics(cfg, source)
-    use_dynamic = bool(dynamic or cfg.tracking.enabled)
-    bg_model = None
-    if use_dynamic:
-        chosen_ref = ref_path if ref_path is not None else _ref_path_for(config.DEFAULT_PATH)
-        if not chosen_ref.exists():
-            raise FileNotFoundError(
-                f"no artifact reference found at {chosen_ref}; run --mode setup once to save artifact_ref.npz"
-            )
-        ref = artifact.load_artifact_reference(chosen_ref)
-        guard = DynamicGuard(cfg, ref)
-        print(f"Dynamic tracking active (ref={chosen_ref.name}, home_rule={cfg.tracking.home_rule}).")
-    else:
-        bg_model = BackgroundModel.load(bg_path) if bg_path.exists() else None
-        guard = Guard(cfg, bg_model=bg_model, learn_frames=learn_frames)
+    chosen_ref = ref_path if ref_path is not None else _ref_path_for(config.DEFAULT_PATH)
+    if not chosen_ref.exists():
+        raise FileNotFoundError(
+            f"no artifact reference found at {chosen_ref}; run --mode setup once to save artifact_ref.npz"
+        )
+    ref = artifact.load_artifact_reference(chosen_ref)
+    guard = DynamicGuard(cfg, ref)
+    print(f"Dynamic tracking active (ref={chosen_ref.name}, home_rule={cfg.tracking.home_rule}).")
     logger = EventLogger(events_dir=events_dir)
     alarms = 0
     frames = 0
     last_ts = None
-    verified = False
 
     try:
         while max_frames is None or frames < max_frames:
@@ -197,18 +192,6 @@ def run_guard(
                 break
             frames += 1
             last_ts = frame.timestamp
-
-            if not use_dynamic and not verified and verify_startup and bg_model is not None:
-                verified = True
-                if cfg.artifact.configured or cfg.world.source != "placeholder":
-                    ok, ratio = artifact.verify_artifact_present(clean_depth(frame.depth_m), cfg, bg_model)
-                    pct = ratio * 100.0
-                    if ok:
-                        print(f"Artifact verified ({pct:.0f}% depth match). Continuous 3-D guard active.")
-                    else:
-                        print(
-                            f"WARNING: Saved artifact depth match low ({pct:.0f}%) — verify camera/artifact have not moved."
-                        )
 
             res = guard.process(frame)
             logger.handle(frame, res, cfg)
@@ -222,8 +205,8 @@ def run_guard(
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), 27):
                     break
-                if key == ord("b") and not use_dynamic:
-                    guard.reset_background()
+                if key == ord("c"):
+                    guard.confirm_artifact()
     finally:
         logger.close(last_ts)
         if display:
@@ -563,11 +546,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-display", action="store_true", help="run headlessly without OpenCV windows")
     parser.add_argument("--no-beep", action="store_true", help="disable audible alarm beep")
     parser.add_argument("--realtime", action="store_true", help="play back recordings in real time")
-    parser.add_argument(
-        "--dynamic",
-        action="store_true",
-        help="enable dynamic RGB-D artifact tracking and moving 3-D safety box",
-    )
     parser.add_argument("--host", default="127.0.0.1", help="host interface for the local Web UI server")
     parser.add_argument("--port", type=int, default=8765, help="port for the local Web UI server")
     parser.add_argument("--no-browser", action="store_true", help="do not auto-open the browser in Web UI mode")
@@ -595,7 +573,6 @@ def main(argv: list[str] | None = None) -> int:
             no_browser=args.no_browser,
             learn_frames=args.learn_frames,
             default_margin_cm=args.margin_cm,
-            initial_dynamic=args.dynamic,
             initial_beep=not args.no_beep,
             auto_source=args.source,
             scenario=args.scenario,
@@ -654,7 +631,8 @@ def main(argv: list[str] | None = None) -> int:
                     object_depth_cm=args.object_depth_cm,
                 )
         elif args.mode == "auto":
-            if not config.has_saved_artifact(cfg, bg_path):
+            ref_path = _ref_path_for(args.config)
+            if not (config.has_saved_artifact(cfg, bg_path) and ref_path.exists()):
                 print("No saved artifact found — starting Step 1 (Artifact Setup)...")
                 if roi_px is not None:
                     cfg = run_headless_setup(
@@ -691,27 +669,21 @@ def main(argv: list[str] | None = None) -> int:
             alarms = run_guard(
                 source,
                 cfg,
-                bg_path,
                 args.events_dir,
-                learn_frames=args.learn_frames,
                 display=not args.no_display,
                 beep=not args.no_beep,
                 max_frames=args.max_frames,
-                dynamic=args.dynamic,
-                ref_path=_ref_path_for(args.config),
+                ref_path=ref_path,
             )
             print(f"Guard finished: {alarms} alarm(s) triggered.")
         else:
             alarms = run_guard(
                 source,
                 cfg,
-                bg_path,
                 args.events_dir,
-                learn_frames=args.learn_frames,
                 display=not args.no_display,
                 beep=not args.no_beep,
                 max_frames=args.max_frames,
-                dynamic=args.dynamic,
                 ref_path=_ref_path_for(args.config),
             )
             print(f"Guard finished: {alarms} alarm(s) triggered.")
