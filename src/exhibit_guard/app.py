@@ -1,4 +1,4 @@
-"""Entry point: setup mode and guard mode."""
+"""Entry point: auto-routed setup wizard (RGB ROI -> 3-D artifact -> margins) and guard mode."""
 
 import argparse
 from dataclasses import replace
@@ -8,13 +8,16 @@ import sys
 import cv2
 import numpy as np
 
-from exhibit_guard import __version__, calibration, config, geometry, synthetic
+from exhibit_guard import __version__, artifact, config, geometry, synthetic
 from exhibit_guard.alarm import AlarmState
-from exhibit_guard.detection import BackgroundModel, Guard, GuardResult, clean_depth
+from exhibit_guard.detection import BackgroundModel, Guard, GuardResult, clean_depth, effective_safety_box
 from exhibit_guard.logger import DEFAULT_EVENTS_DIR, EventLogger
 from exhibit_guard.sources import CameraError, EndOfSource, PlaybackSource, RealSenseSource
 
 WINDOW_NAME = "Exhibit Guard"
+CYAN_BGR = (255, 220, 0)
+YELLOW_BGR = (0, 255, 255)
+GREEN_BGR = (0, 255, 0)
 
 
 def _beep() -> None:
@@ -49,15 +52,33 @@ def _sync_intrinsics(cfg: config.Config, source) -> config.Config:
     return cfg
 
 
+def _parse_roi(value: str) -> tuple[int, int, int, int]:
+    parts = [p.strip() for p in value.split(",")]
+    if len(parts) != 4:
+        raise ValueError(f"--roi must be 'x,y,w,h', got {value!r}")
+    try:
+        x, y, w, h = (int(p) for p in parts)
+    except ValueError as err:
+        raise ValueError(f"--roi values must be integers, got {value!r}") from err
+    if w <= 0 or h <= 0:
+        raise ValueError(f"--roi width and height must be positive, got {value!r}")
+    return x, y, w, h
+
+
 def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Config, res: GuardResult) -> np.ndarray:
     vis = frame_color.copy()
-    box = geometry.Box(centre=cfg.box.centre, size=cfg.box.size, yaw=cfg.box.yaw)
-    box_color = (0, 255, 0)
+    box = effective_safety_box(cfg)
+    box_color = GREEN_BGR
     if res.state == AlarmState.SUSPECT:
-        box_color = (0, 255, 255)
+        box_color = YELLOW_BGR
     elif res.state == AlarmState.ALARM:
         box_color = (0, 0, 255)
-    geometry.draw_box_wireframe(vis, box, cfg.world.matrix(), cfg.intrinsics.matrix(), color=box_color, thickness=2)
+    T = cfg.world.matrix()
+    K = cfg.intrinsics.matrix()
+    if cfg.artifact.configured:
+        art_box = geometry.Box(centre=cfg.artifact.centre, size=cfg.artifact.size, yaw=0.0)
+        geometry.draw_box_wireframe(vis, art_box, T, K, color=CYAN_BGR, thickness=1)
+    geometry.draw_box_wireframe(vis, box, T, K, color=box_color, thickness=2)
 
     for track in res.tracks:
         x, y, w, h = track.blob.bbox_px
@@ -83,7 +104,15 @@ def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Co
         status = f"STATE: {res.state.value}"
         status_color = box_color
 
-    cv2.putText(vis, status, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255) if res.state == AlarmState.ALARM else status_color, 2)
+    cv2.putText(
+        vis,
+        status,
+        (12, 30),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.85,
+        (255, 255, 255) if res.state == AlarmState.ALARM else status_color,
+        2,
+    )
     if res.view_blocked:
         cv2.putText(vis, "VIEW BLOCKED", (12, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 140, 255), 2)
     cv2.putText(vis, "B: re-learn BG | Q: quit", (12, vis.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (220, 220, 220), 1)
@@ -99,6 +128,7 @@ def run_guard(
     display: bool = True,
     beep: bool = True,
     max_frames: int | None = None,
+    verify_startup: bool = True,
 ) -> int:
     """Run Guard mode over any DepthSource; returns number of alarms triggered."""
     cfg = _sync_intrinsics(cfg, source)
@@ -108,6 +138,7 @@ def run_guard(
     alarms = 0
     frames = 0
     last_ts = None
+    verified = False
 
     try:
         while max_frames is None or frames < max_frames:
@@ -117,6 +148,19 @@ def run_guard(
                 break
             frames += 1
             last_ts = frame.timestamp
+
+            if not verified and verify_startup and bg_model is not None:
+                verified = True
+                if cfg.artifact.configured or cfg.world.source != "placeholder":
+                    ok, ratio = artifact.verify_artifact_present(clean_depth(frame.depth_m), cfg, bg_model)
+                    pct = ratio * 100.0
+                    if ok:
+                        print(f"Artifact verified ({pct:.0f}% depth match). Continuous 3-D guard active.")
+                    else:
+                        print(
+                            f"WARNING: Saved artifact depth match low ({pct:.0f}%) — verify camera/artifact have not moved."
+                        )
+
             res = guard.process(frame)
             logger.handle(frame, res, cfg)
             if res.triggered:
@@ -138,20 +182,158 @@ def run_guard(
     return alarms
 
 
+def run_headless_setup(
+    source,
+    cfg: config.Config,
+    cfg_path: Path,
+    bg_path: Path,
+    roi_px: tuple[int, int, int, int],
+    margins: config.Margins,
+    learn_frames: int = 30,
+) -> config.Config:
+    """Non-interactive Step 1 setup: stabilize depth, extract 3-D artifact from ROI, save config & background."""
+    cfg = _sync_intrinsics(cfg, source)
+    bg_model = BackgroundModel(target_frames=learn_frames)
+    last_color = None
+
+    while not bg_model.is_ready:
+        try:
+            frame = source.read()
+        except EndOfSource:
+            break
+        last_color = frame.color
+        bg_model.add_frame(clean_depth(frame.depth_m))
+
+    if not bg_model.is_ready:
+        if bg_model._samples:
+            bg_model.finalize()
+        else:
+            raise artifact.ArtifactExtractionError("source ended before capturing any frames for setup")
+
+    extracted = artifact.extract_artifact_from_roi(
+        bg_model.median,
+        roi_px,
+        cfg.intrinsics.matrix(),
+        color_bgr=last_color,
+        margins=margins,
+        table_clearance_m=cfg.detection.box_margin_m,
+    )
+    cfg = replace(
+        cfg,
+        world=extracted.world,
+        artifact=extracted.artifact,
+        box=extracted.safety_box,
+    )
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    bg_path.parent.mkdir(parents=True, exist_ok=True)
+    config.save(cfg, cfg_path)
+    bg_model.save(bg_path)
+    sx, sy, sz = extracted.artifact.size
+    print(
+        f"Saved artifact ({sx * 100:.1f} x {sy * 100:.1f} x {sz * 100:.1f} cm, "
+        f"world={extracted.world.source}) to {cfg_path.name} and {bg_path.name}"
+    )
+    return cfg
+
+
+def _tint_mask(image: np.ndarray, mask: np.ndarray, color_bgr=CYAN_BGR, alpha: float = 0.35) -> np.ndarray:
+    out = image.copy()
+    if np.any(mask):
+        tint = np.empty_like(out[mask], dtype=np.float32)
+        tint[:] = np.asarray(color_bgr, dtype=np.float32)
+        out[mask] = np.clip((1.0 - alpha) * out[mask].astype(np.float32) + alpha * tint, 0, 255).astype(np.uint8)
+    return out
+
+
+def _noop(_val: int) -> None:
+    pass
+
+
+def _clamp_trackbar_cm(val_m: float) -> int:
+    return max(2, min(100, int(round(val_m * 100.0))))
+
+
 def run_setup(
     source,
     cfg: config.Config,
     cfg_path: Path,
     bg_path: Path,
-    marker_size_m: float = 0.10,
-    marker_id: int | None = None,
+    default_margin_cm: float = 10.0,
     learn_frames: int = 30,
-) -> config.Config:
-    """Interactive Setup mode: capture marker pose, adjust box, learn background, save config."""
+) -> tuple[config.Config, bool]:
+    """Interactive 3-stage Setup Wizard: Select ROI -> Extract 3-D Artifact -> Set Safety Margins."""
     cfg = _sync_intrinsics(cfg, source)
     bg_model = BackgroundModel(target_frames=learn_frames)
-    learning_bg = False
-    status_msg = "C: marker | B: learn BG | S: save | Q: quit"
+
+    stage = "SELECT_ROI"
+    status_msg = "Step 1/3: Drag box around artifact | ENTER/SPACE: confirm | R: reset | Q: quit"
+    extracted: artifact.ArtifactExtraction | None = None
+    trackbars_created = False
+    last_uniform_cm = max(2, min(100, int(round(default_margin_cm))))
+
+    # Mouse ROI drag state (in RGB panel coordinates).
+    drag_state = {
+        "dragging": False,
+        "start": None,
+        "current": None,
+        "roi": None,
+        "frame_wh": (cfg.intrinsics.width, cfg.intrinsics.height),
+    }
+
+    def _on_mouse(event, x, y, _flags, _param):
+        if stage != "SELECT_ROI":
+            return
+        w, h = drag_state["frame_wh"]
+        xc = max(0, min(int(x), w - 1))
+        yc = max(0, min(int(y), h - 1))
+        if event == cv2.EVENT_LBUTTONDOWN:
+            drag_state["dragging"] = True
+            drag_state["start"] = (xc, yc)
+            drag_state["current"] = (xc, yc)
+            drag_state["roi"] = None
+        elif event == cv2.EVENT_MOUSEMOVE and drag_state["dragging"]:
+            drag_state["current"] = (xc, yc)
+        elif event == cv2.EVENT_LBUTTONUP and drag_state["dragging"]:
+            drag_state["dragging"] = False
+            sx, sy = drag_state["start"]
+            x0, x1 = min(sx, xc), max(sx, xc)
+            y0, y1 = min(sy, yc), max(sy, yc)
+            if x1 - x0 >= 8 and y1 - y0 >= 8:
+                drag_state["roi"] = (x0, y0, x1 - x0, y1 - y0)
+
+    def _ensure_margin_trackbars() -> None:
+        nonlocal trackbars_created, last_uniform_cm
+        if trackbars_created:
+            return
+        init = max(2, min(100, int(round(default_margin_cm))))
+        last_uniform_cm = init
+        cv2.createTrackbar("Uniform cm", WINDOW_NAME, init, 100, _noop)
+        cv2.createTrackbar("Side X cm", WINDOW_NAME, init, 100, _noop)
+        cv2.createTrackbar("Depth Y cm", WINDOW_NAME, init, 100, _noop)
+        cv2.createTrackbar("Top Z cm", WINDOW_NAME, init, 100, _noop)
+        trackbars_created = True
+
+    def _read_margins() -> config.Margins:
+        nonlocal last_uniform_cm
+        uni = max(2, cv2.getTrackbarPos("Uniform cm", WINDOW_NAME))
+        if uni != last_uniform_cm:
+            last_uniform_cm = uni
+            cv2.setTrackbarPos("Side X cm", WINDOW_NAME, uni)
+            cv2.setTrackbarPos("Depth Y cm", WINDOW_NAME, uni)
+            cv2.setTrackbarPos("Top Z cm", WINDOW_NAME, uni)
+        sx_cm = max(2, cv2.getTrackbarPos("Side X cm", WINDOW_NAME))
+        sy_cm = max(2, cv2.getTrackbarPos("Depth Y cm", WINDOW_NAME))
+        tz_cm = max(2, cv2.getTrackbarPos("Top Z cm", WINDOW_NAME))
+        return config.Margins(
+            side_x_m=sx_cm / 100.0,
+            depth_y_m=sy_cm / 100.0,
+            top_z_m=tz_cm / 100.0,
+            bottom_z_m=0.0,
+        )
+
+    cv2.namedWindow(WINDOW_NAME)
+    cv2.setMouseCallback(WINDOW_NAME, _on_mouse)
+    saved = False
 
     try:
         while True:
@@ -160,95 +342,142 @@ def run_setup(
             except EndOfSource:
                 break
 
-            if learning_bg and not bg_model.is_ready:
-                bg_model.add_frame(clean_depth(frame.depth_m))
-                if bg_model.is_ready:
-                    learning_bg = False
-                    status_msg = "Background learned. Press S to save."
-
+            h, w = frame.color.shape[:2]
+            drag_state["frame_wh"] = (w, h)
             vis = frame.color.copy()
-            box = geometry.Box(centre=cfg.box.centre, size=cfg.box.size, yaw=cfg.box.yaw)
-            geometry.draw_box_wireframe(vis, box, cfg.world.matrix(), cfg.intrinsics.matrix(), color=(0, 255, 0), thickness=2)
-            cv2.putText(vis, status_msg, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-            cv2.putText(
-                vis,
-                f"centre={tuple(round(v, 2) for v in cfg.box.centre)} size={tuple(round(v, 2) for v in cfg.box.size)} yaw={np.degrees(cfg.box.yaw):.0f}deg",
-                (12, vis.shape[0] - 32),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.5,
-                (255, 255, 255),
-                1,
-            )
-            cv2.putText(
-                vis,
-                "Move: I/K(Y) J/L(X) U/O(Z) | Yaw: R/F | Size: 1-6",
-                (12, vis.shape[0] - 12),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.48,
-                (220, 220, 220),
-                1,
-            )
+            K = cfg.intrinsics.matrix()
+
+            if stage == "SELECT_ROI":
+                active_roi = drag_state["roi"]
+                if drag_state["dragging"] and drag_state["start"] and drag_state["current"]:
+                    x0, y0 = drag_state["start"]
+                    x1, y1 = drag_state["current"]
+                    cv2.rectangle(vis, (x0, y0), (x1, y1), YELLOW_BGR, 2)
+                elif active_roi is not None:
+                    x, y, rw, rh = active_roi
+                    cv2.rectangle(vis, (x, y), (x + rw, y + rh), YELLOW_BGR, 2)
+                    cv2.putText(
+                        vis,
+                        f"ROI: {rw}x{rh} px",
+                        (x, max(18, y - 6)),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55,
+                        YELLOW_BGR,
+                        2,
+                    )
+
+            elif stage == "EXTRACT":
+                if not bg_model.is_ready:
+                    bg_model.add_frame(clean_depth(frame.depth_m))
+                    status_msg = f"Stabilizing 3-D depth {int(bg_model.progress * 100)}%..."
+                    if bg_model.is_ready and drag_state["roi"] is not None:
+                        try:
+                            m0 = default_margin_cm / 100.0
+                            init_margins = config.Margins(side_x_m=m0, depth_y_m=m0, top_z_m=m0, bottom_z_m=0.0)
+                            extracted = artifact.extract_artifact_from_roi(
+                                bg_model.median,
+                                drag_state["roi"],
+                                K,
+                                color_bgr=frame.color,
+                                margins=init_margins,
+                                table_clearance_m=cfg.detection.box_margin_m,
+                            )
+                            ax, ay, az = extracted.artifact.size
+                            status_msg = (
+                                f"Step 2/3: Artifact {ax * 100:.1f}x{ay * 100:.1f}x{az * 100:.1f} cm "
+                                f"({extracted.world.source}) | ENTER: margins | R: reselect"
+                            )
+                        except artifact.ArtifactExtractionError as err:
+                            bg_model.reset()
+                            drag_state["roi"] = None
+                            extracted = None
+                            stage = "SELECT_ROI"
+                            status_msg = f"Extraction failed ({err}). Drag ROI again."
+                elif extracted is not None:
+                    vis = _tint_mask(vis, extracted.fg_mask, color_bgr=CYAN_BGR, alpha=0.35)
+                    art_box = geometry.Box(centre=extracted.artifact.centre, size=extracted.artifact.size, yaw=0.0)
+                    geometry.draw_box_wireframe(vis, art_box, extracted.world.matrix(), K, color=CYAN_BGR, thickness=2)
+
+            elif stage == "MARGINS" and extracted is not None:
+                _ensure_margin_trackbars()
+                margins = _read_margins()
+                safety_box = artifact.compute_safety_box(
+                    extracted.artifact,
+                    margins=margins,
+                    world_source=extracted.world.source,
+                    table_clearance_m=cfg.detection.box_margin_m,
+                )
+                T = extracted.world.matrix()
+                art_box = geometry.Box(centre=extracted.artifact.centre, size=extracted.artifact.size, yaw=0.0)
+                outer_box = geometry.Box(centre=safety_box.centre, size=safety_box.size, yaw=0.0)
+                geometry.draw_box_wireframe(vis, art_box, T, K, color=CYAN_BGR, thickness=2)
+                geometry.draw_box_wireframe(vis, outer_box, T, K, color=GREEN_BGR, thickness=2)
+                sx, sy, sz = safety_box.size
+                status_msg = (
+                    f"Step 3/3: Safety box {sx * 100:.0f}x{sy * 100:.0f}x{sz * 100:.0f} cm | "
+                    "S/ENTER: save | [/]: +-1cm | R: reselect"
+                )
+
+            cv2.putText(vis, status_msg, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.52, YELLOW_BGR, 2)
             cv2.imshow(WINDOW_NAME, np.hstack([vis, _colorize_depth(frame.depth_m)]))
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
                 break
 
-            cx, cy, cz = cfg.box.centre
-            sx, sy, sz = cfg.box.size
-            yaw = cfg.box.yaw
-            step = 0.02
+            if stage == "SELECT_ROI":
+                if key in (13, 32) and drag_state["roi"] is not None:
+                    bg_model.reset()
+                    extracted = None
+                    stage = "EXTRACT"
+                    status_msg = "Stabilizing 3-D depth 0%..."
+                elif key == ord("r"):
+                    drag_state["roi"] = None
+                    drag_state["dragging"] = False
+                    status_msg = "Step 1/3: Drag box around artifact | ENTER/SPACE: confirm | R: reset | Q: quit"
 
-            if key == ord("c"):
-                T = calibration.marker_pose(frame.color, cfg.intrinsics.matrix(), marker_size_m, marker_id=marker_id)
-                if T is None:
-                    status_msg = "Marker not found; check lighting and marker size"
-                else:
-                    T_tuple = tuple(tuple(float(v) for v in row) for row in T)
-                    cfg = replace(cfg, world=config.World(T_world_cam=T_tuple, source="marker"))
-                    status_msg = "Marker pose captured! Adjust box, B for BG, S to save."
-            elif key == ord("b"):
-                bg_model.reset()
-                learning_bg = True
-                status_msg = "Learning background..."
-            elif key == ord("s"):
-                config.save(cfg, cfg_path)
-                if bg_model.is_ready:
+            elif stage == "EXTRACT":
+                if key == ord("r"):
+                    bg_model.reset()
+                    extracted = None
+                    drag_state["roi"] = None
+                    stage = "SELECT_ROI"
+                    status_msg = "Step 1/3: Drag box around artifact | ENTER/SPACE: confirm | R: reset | Q: quit"
+                elif key in (13, 32) and extracted is not None:
+                    stage = "MARGINS"
+                    _ensure_margin_trackbars()
+
+            elif stage == "MARGINS" and extracted is not None:
+                if key == ord("r"):
+                    bg_model.reset()
+                    extracted = None
+                    drag_state["roi"] = None
+                    stage = "SELECT_ROI"
+                    status_msg = "Step 1/3: Drag box around artifact | ENTER/SPACE: confirm | R: reset | Q: quit"
+                elif key == ord("["):
+                    new_u = max(2, _clamp_trackbar_cm(cv2.getTrackbarPos("Uniform cm", WINDOW_NAME) / 100.0) - 1)
+                    cv2.setTrackbarPos("Uniform cm", WINDOW_NAME, new_u)
+                elif key == ord("]"):
+                    new_u = min(100, _clamp_trackbar_cm(cv2.getTrackbarPos("Uniform cm", WINDOW_NAME) / 100.0) + 1)
+                    cv2.setTrackbarPos("Uniform cm", WINDOW_NAME, new_u)
+                elif key in (ord("s"), 13):
+                    margins = _read_margins()
+                    safety_box = artifact.compute_safety_box(
+                        extracted.artifact,
+                        margins=margins,
+                        world_source=extracted.world.source,
+                        table_clearance_m=cfg.detection.box_margin_m,
+                    )
+                    updated_artifact = replace(extracted.artifact, margins=margins)
+                    cfg = replace(cfg, world=extracted.world, artifact=updated_artifact, box=safety_box)
+                    cfg_path.parent.mkdir(parents=True, exist_ok=True)
                     bg_path.parent.mkdir(parents=True, exist_ok=True)
+                    config.save(cfg, cfg_path)
                     bg_model.save(bg_path)
-                    status_msg = f"Saved {cfg_path.name} and {bg_path.name}"
-                else:
-                    status_msg = f"Saved {cfg_path.name} (BG not learned yet)"
-            elif key == ord("i"):
-                cfg = replace(cfg, box=config.Box((cx, cy + step, cz), (sx, sy, sz), yaw))
-            elif key == ord("k"):
-                cfg = replace(cfg, box=config.Box((cx, cy - step, cz), (sx, sy, sz), yaw))
-            elif key == ord("j"):
-                cfg = replace(cfg, box=config.Box((cx - step, cy, cz), (sx, sy, sz), yaw))
-            elif key == ord("l"):
-                cfg = replace(cfg, box=config.Box((cx + step, cy, cz), (sx, sy, sz), yaw))
-            elif key == ord("u"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz + step), (sx, sy, sz), yaw))
-            elif key == ord("o"):
-                cfg = replace(cfg, box=config.Box((cx, cy, max(0.05, cz - step)), (sx, sy, sz), yaw))
-            elif key == ord("r"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy, sz), yaw + np.radians(5.0)))
-            elif key == ord("f"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy, sz), yaw - np.radians(5.0)))
-            elif key == ord("1"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (max(0.05, sx - step), sy, sz), yaw))
-            elif key == ord("2"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx + step, sy, sz), yaw))
-            elif key == ord("3"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, max(0.05, sy - step), sz), yaw))
-            elif key == ord("4"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy + step, sz), yaw))
-            elif key == ord("5"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy, max(0.05, sz - step)), yaw))
-            elif key == ord("6"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy, sz + step), yaw))
+                    saved = True
+                    break
     finally:
         cv2.destroyAllWindows()
-    return cfg
+    return cfg, saved
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -256,20 +485,37 @@ def main(argv: list[str] | None = None) -> int:
         argv = ["--mode", "guard", "--source", "synthetic", "--scenario", "empty", "--no-display", "--max-frames", "5"]
 
     parser = argparse.ArgumentParser(description="Exhibit Guard: 3-D depth-camera exhibit alarm")
-    parser.add_argument("--mode", choices=["guard", "setup"], default="guard")
+    parser.add_argument("--mode", choices=["auto", "guard", "setup"], default="auto")
     parser.add_argument("--source", default="synthetic", help="'realsense', 'synthetic', or a recording folder")
     parser.add_argument("--scenario", choices=sorted(synthetic.SCENARIOS), default="empty")
     parser.add_argument("--config", type=Path, default=config.DEFAULT_PATH)
     parser.add_argument("--background", type=Path, default=None, help="path to background.npz (defaults next to config)")
     parser.add_argument("--events-dir", type=Path, default=DEFAULT_EVENTS_DIR)
-    parser.add_argument("--marker-size", type=float, default=0.10, help="ArUco marker side length in metres")
-    parser.add_argument("--marker-id", type=int, default=None)
+    parser.add_argument("--margin-cm", type=float, default=10.0, help="default safety margin around artifact in centimetres")
+    parser.add_argument("--roi", type=str, default=None, help="x,y,w,h pixel ROI on RGB frame for non-interactive setup")
+    parser.add_argument("--marker-size", type=float, default=0.10, help="(deprecated) ArUco marker side length in metres")
+    parser.add_argument("--marker-id", type=int, default=None, help="(deprecated) ArUco marker ID")
     parser.add_argument("--learn-frames", type=int, default=30)
     parser.add_argument("--max-frames", type=int, default=None)
     parser.add_argument("--no-display", action="store_true", help="run headlessly without OpenCV windows")
     parser.add_argument("--no-beep", action="store_true", help="disable audible alarm beep")
     parser.add_argument("--realtime", action="store_true", help="play back recordings in real time")
     args = parser.parse_args(argv)
+
+    roi_px: tuple[int, int, int, int] | None = None
+    if args.roi is not None:
+        try:
+            roi_px = _parse_roi(args.roi)
+        except ValueError as err:
+            print(f"ERROR: {err}", file=sys.stderr)
+            return 2
+
+    if args.margin_cm < 0:
+        print("ERROR: --margin-cm must be non-negative", file=sys.stderr)
+        return 2
+
+    m = args.margin_cm / 100.0
+    default_margins = config.Margins(side_x_m=m, depth_y_m=m, top_z_m=m, bottom_z_m=0.0)
 
     print(f"Exhibit Guard {__version__} | OpenCV {cv2.__version__}, NumPy {np.__version__}")
     cfg = config.load(args.config)
@@ -285,18 +531,72 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.mode == "setup":
-            if args.no_display:
-                print("ERROR: setup mode requires a display window", file=sys.stderr)
+            if roi_px is not None:
+                run_headless_setup(
+                    source,
+                    cfg,
+                    args.config,
+                    bg_path,
+                    roi_px=roi_px,
+                    margins=default_margins,
+                    learn_frames=args.learn_frames,
+                )
+            elif args.no_display:
+                print("ERROR: setup mode requires a display window (or --roi x,y,w,h)", file=sys.stderr)
                 return 1
-            run_setup(
+            else:
+                run_setup(
+                    source,
+                    cfg,
+                    args.config,
+                    bg_path,
+                    default_margin_cm=args.margin_cm,
+                    learn_frames=args.learn_frames,
+                )
+        elif args.mode == "auto":
+            if not config.has_saved_artifact(cfg, bg_path):
+                print("No saved artifact found — starting Step 1 (Artifact Setup)...")
+                if roi_px is not None:
+                    cfg = run_headless_setup(
+                        source,
+                        cfg,
+                        args.config,
+                        bg_path,
+                        roi_px=roi_px,
+                        margins=default_margins,
+                        learn_frames=args.learn_frames,
+                    )
+                    saved = True
+                elif args.no_display:
+                    print(
+                        "ERROR: no saved artifact found; run interactive setup first or provide --roi x,y,w,h",
+                        file=sys.stderr,
+                    )
+                    return 1
+                else:
+                    cfg, saved = run_setup(
+                        source,
+                        cfg,
+                        args.config,
+                        bg_path,
+                        default_margin_cm=args.margin_cm,
+                        learn_frames=args.learn_frames,
+                    )
+                if not saved:
+                    print("Setup cancelled before saving; exiting.")
+                    return 0
+
+            alarms = run_guard(
                 source,
                 cfg,
-                args.config,
                 bg_path,
-                marker_size_m=args.marker_size,
-                marker_id=args.marker_id,
+                args.events_dir,
                 learn_frames=args.learn_frames,
+                display=not args.no_display,
+                beep=not args.no_beep,
+                max_frames=args.max_frames,
             )
+            print(f"Guard finished: {alarms} alarm(s) triggered.")
         else:
             alarms = run_guard(
                 source,
@@ -309,6 +609,9 @@ def main(argv: list[str] | None = None) -> int:
                 max_frames=args.max_frames,
             )
             print(f"Guard finished: {alarms} alarm(s) triggered.")
+    except artifact.ArtifactExtractionError as err:
+        print(f"ERROR: {err}", file=sys.stderr)
+        return 1
     finally:
         source.close()
     return 0
