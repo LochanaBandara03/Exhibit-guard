@@ -1,0 +1,1156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Exhibit Guard — 3-D Protection UI</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #151b23;
+      --panel-2: #1c2430;
+      --border: #2a3444;
+      --text: #e6edf3;
+      --muted: #8b98a9;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --green: #22c55e;
+      --yellow: #eab308;
+      --red: #ef4444;
+      --cyan: #06b6d4;
+      --radius: 10px;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 18px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-right: auto;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .pill.live { color: var(--green); border-color: rgba(34, 197, 94, 0.45); background: rgba(34, 197, 94, 0.1); }
+    .pill.setup { color: var(--cyan); border-color: rgba(6, 182, 212, 0.45); background: rgba(6, 182, 212, 0.1); }
+    .pill.alarm { color: #fff; border-color: var(--red); background: var(--red); }
+
+    select, input[type="text"], button {
+      font: inherit;
+      font-size: 13px;
+      color: var(--text);
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 10px;
+      outline: none;
+    }
+    select:focus, input[type="text"]:focus { border-color: var(--accent); }
+    input[type="text"] { width: 220px; }
+
+    button {
+      cursor: pointer;
+      font-weight: 500;
+      transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+    }
+    button:hover:not(:disabled) { border-color: #4b5a70; background: #232d3d; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button.danger { background: rgba(239, 68, 68, 0.15); border-color: rgba(239, 68, 68, 0.5); color: #fca5a5; }
+    button.danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.28); }
+    button.success { background: rgba(34, 197, 94, 0.18); border-color: rgba(34, 197, 94, 0.55); color: #86efac; }
+    button.success:hover:not(:disabled) { background: rgba(34, 197, 94, 0.3); }
+
+    .fps-badge {
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      color: var(--muted);
+      min-width: 58px;
+      text-align: right;
+    }
+
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 360px;
+      gap: 14px;
+      padding: 14px 18px 18px;
+      align-items: start;
+    }
+
+    @media (max-width: 1020px) {
+      main { grid-template-columns: 1fr; }
+    }
+
+    .viewport-col {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .streams {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
+    .streams.split { grid-template-columns: 1fr 1fr; }
+    @media (max-width: 820px) {
+      .streams.split { grid-template-columns: 1fr; }
+    }
+
+    .video-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .video-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 7px 12px;
+      font-size: 12px;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .canvas-wrap {
+      position: relative;
+      width: 100%;
+      background: #0a0e14;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+    }
+    .canvas-wrap img {
+      display: block;
+      width: 100%;
+      height: auto;
+      max-height: 68vh;
+      object-fit: contain;
+    }
+    #roiCanvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      pointer-events: none;
+    }
+    #roiCanvas.active {
+      pointer-events: auto;
+      cursor: crosshair;
+    }
+
+    .telemetry {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      align-items: center;
+      font-size: 13px;
+    }
+    .telemetry .kv { display: flex; gap: 6px; align-items: baseline; }
+    .telemetry .k { color: var(--muted); font-size: 12px; }
+    .telemetry .v { font-variant-numeric: tabular-nums; font-weight: 600; }
+    .status-line { margin-left: auto; color: var(--muted); font-size: 12px; }
+    .error-banner {
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fecaca;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      display: none;
+    }
+    .error-banner.show { display: block; }
+
+    /* Sidebar */
+    aside {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border-bottom: 1px solid var(--border);
+      background: var(--panel-2);
+    }
+    .tab-btn {
+      border: none;
+      border-radius: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 11px 6px;
+      font-size: 13px;
+      font-weight: 600;
+      border-bottom: 2px solid transparent;
+    }
+    .tab-btn:hover { background: rgba(255, 255, 255, 0.03); }
+    .tab-btn.active {
+      color: var(--text);
+      border-bottom-color: var(--accent);
+      background: var(--panel);
+    }
+
+    .tab-body {
+      padding: 14px;
+      display: none;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .tab-body.active { display: flex; }
+
+    .state-card {
+      padding: 14px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      text-align: center;
+    }
+    .state-card .label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
+    .state-card .value { font-size: 20px; font-weight: 700; margin-top: 4px; }
+    .state-card.idle .value { color: var(--green); }
+    .state-card.suspect { border-color: rgba(234, 179, 8, 0.5); background: rgba(234, 179, 8, 0.08); }
+    .state-card.suspect .value { color: var(--yellow); }
+    .state-card.alarm { border-color: var(--red); background: rgba(239, 68, 68, 0.2); }
+    .state-card.alarm .value { color: #fca5a5; }
+    .state-card.learning .value { color: var(--cyan); }
+
+    .card {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .segmented {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: var(--bg);
+      padding: 3px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      gap: 3px;
+    }
+    .segmented button {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 6px;
+      border-radius: 6px;
+      font-size: 12.5px;
+    }
+    .segmented button.active { background: var(--accent); color: #fff; }
+
+    .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .btn-stack { display: flex; flex-direction: column; gap: 8px; }
+
+    .slider-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .slider-row .top {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+    }
+    .slider-row .top span:last-child {
+      font-variant-numeric: tabular-nums;
+      color: var(--cyan);
+      font-weight: 600;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .step {
+      text-align: center;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 6px 4px;
+      border-radius: 6px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .step.active { border-color: var(--cyan); color: var(--cyan); background: rgba(6, 182, 212, 0.12); }
+    .step.done { border-color: rgba(34, 197, 94, 0.45); color: #86efac; }
+
+    .progress {
+      height: 10px;
+      border-radius: 999px;
+      background: var(--bg);
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .progress > div {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--cyan), var(--accent));
+      transition: width 0.2s;
+    }
+
+    .track-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .events-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 290px;
+      overflow-y: auto;
+    }
+    .event-item {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12.5px;
+      transition: border-color 0.15s;
+    }
+    .event-item:hover, .event-item.selected { border-color: var(--accent); }
+    .event-item .sub { color: var(--muted); font-size: 11px; margin-top: 2px; }
+
+    .preview-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .preview-grid img {
+      width: 100%;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0a0e14;
+    }
+    .muted-note { color: var(--muted); font-size: 12px; line-height: 1.45; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Exhibit Guard</h1>
+      <span id="modePill" class="pill">IDLE</span>
+    </div>
+
+    <select id="sourceSelect" aria-label="Video Source">
+      <option value="realsense">RealSense D435</option>
+      <option value="synthetic" selected>Synthetic Scenario</option>
+      <option value="recording">Recording Folder</option>
+    </select>
+
+    <select id="scenarioSelect" aria-label="Synthetic Scenario">
+      <option value="empty">empty</option>
+    </select>
+
+    <input id="recordingInput" type="text" placeholder="Path to recording folder..." style="display:none" />
+
+    <button id="startStopBtn" class="primary">Start</button>
+    <button id="depthToggleBtn">Depth View: Off</button>
+    <span id="fpsBadge" class="fps-badge">0.0 FPS</span>
+  </header>
+
+  <main>
+    <section class="viewport-col">
+      <div id="errorBanner" class="error-banner"></div>
+
+      <div id="streamsGrid" class="streams">
+        <div class="video-card">
+          <div class="video-head">
+            <span id="colorTitle">RGB Feed</span>
+            <span id="sourceLabel">No source</span>
+          </div>
+          <div class="canvas-wrap">
+            <img id="colorImg" src="/stream/color" alt="RGB Live Stream" />
+            <canvas id="roiCanvas"></canvas>
+          </div>
+        </div>
+
+        <div id="depthCard" class="video-card" style="display:none">
+          <div class="video-head">
+            <span>Depth Colormap</span>
+            <span>Turbo (0–3 m)</span>
+          </div>
+          <div class="canvas-wrap">
+            <img id="depthImg" src="" alt="Depth Live Stream" />
+          </div>
+        </div>
+      </div>
+
+      <div class="telemetry">
+        <div class="kv"><span class="k">Artifact</span><span id="artDims" class="v">—</span></div>
+        <div class="kv"><span class="k">Safety Box</span><span id="safeDims" class="v">—</span></div>
+        <div id="statusMsg" class="status-line">Ready — select a video source to begin.</div>
+      </div>
+    </section>
+
+    <aside>
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="monitor">Monitor</button>
+        <button class="tab-btn" data-tab="setup">Setup</button>
+        <button class="tab-btn" data-tab="events">Events</button>
+      </div>
+
+      <!-- MONITOR TAB -->
+      <div id="tab-monitor" class="tab-body active">
+        <div id="stateCard" class="state-card idle">
+          <div class="label">Guard Status</div>
+          <div id="stateValue" class="value">IDLE</div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Tracking Mode</div>
+          <div class="segmented">
+            <button id="modeStaticBtn" class="active">Static</button>
+            <button id="modeDynamicBtn">Dynamic</button>
+          </div>
+          <div id="trackInfo" style="display:none">
+            <div class="track-meta">
+              <span id="trackStatusTxt">TRACKING (100%)</span>
+              <span id="homeZoneTxt">IN HOME ZONE</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Controls</div>
+          <div class="btn-row">
+            <button id="reselectBtn">Re-select Artifact</button>
+            <button id="relearnBgBtn">Re-learn BG</button>
+          </div>
+          <button id="beepBtn">Beep: On</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Live Detection Tuning</div>
+          <div class="slider-row">
+            <div class="top"><span>Depth Floor</span><span id="floorVal">15 mm</span></div>
+            <input id="floorSlider" type="range" min="5" max="50" step="1" value="15" />
+          </div>
+          <div class="slider-row">
+            <div class="top"><span>Min Blob Area</span><span id="areaVal">25 cm²</span></div>
+            <input id="areaSlider" type="range" min="5" max="200" step="1" value="25" />
+          </div>
+        </div>
+      </div>
+
+      <!-- SETUP TAB -->
+      <div id="tab-setup" class="tab-body">
+        <div class="steps">
+          <div id="step1Badge" class="step active">1. ROI</div>
+          <div id="step2Badge" class="step">2. Extract</div>
+          <div id="step3Badge" class="step">3. Margins</div>
+        </div>
+
+        <div id="setupStep1" class="card">
+          <div class="card-title">Select Artifact Region</div>
+          <p class="muted-note" style="margin:0">
+            Drag a box directly around the artifact on the RGB feed. Release to preview, then click Confirm ROI.
+          </p>
+          <div class="track-meta">
+            <span>Selected ROI</span>
+            <span id="roiTxt">None</span>
+          </div>
+          <div class="btn-row">
+            <button id="confirmRoiBtn" class="primary" disabled>Confirm ROI</button>
+            <button id="clearRoiBtn">Clear</button>
+          </div>
+        </div>
+
+        <div id="setupStep2" class="card" style="display:none">
+          <div class="card-title">Stabilizing 3-D Depth</div>
+          <div class="progress"><div id="extractProgressBar"></div></div>
+          <div class="track-meta">
+            <span>Collecting frames...</span>
+            <span id="extractPctTxt">0%</span>
+          </div>
+        </div>
+
+        <div id="setupStep3" class="card" style="display:none">
+          <div class="card-title">Object Depth &amp; Safety Margins</div>
+          <div class="slider-row">
+            <div class="top"><span>Obj Depth (+Z)</span><span id="objDepthVal">20 cm</span></div>
+            <input id="objDepthSlider" type="range" min="3" max="150" step="1" value="20" />
+          </div>
+          <div class="slider-row">
+            <div class="top"><span>Uniform Margin</span><span id="uniMarginVal">10 cm</span></div>
+            <input id="uniMarginSlider" type="range" min="0" max="100" step="1" value="10" />
+          </div>
+          <div class="slider-row">
+            <div class="top"><span>Side X Margin</span><span id="sideXVal">10 cm</span></div>
+            <input id="sideXSlider" type="range" min="0" max="100" step="1" value="10" />
+          </div>
+          <div class="slider-row">
+            <div class="top"><span>Top Y Margin</span><span id="topYVal">10 cm</span></div>
+            <input id="topYSlider" type="range" min="0" max="100" step="1" value="10" />
+          </div>
+          <div class="slider-row">
+            <div class="top"><span>Bottom Y Margin</span><span id="botYVal">0 cm</span></div>
+            <input id="botYSlider" type="range" min="0" max="100" step="1" value="0" />
+          </div>
+          <div class="slider-row">
+            <div class="top"><span>Depth Z Margin</span><span id="depthZVal">10 cm</span></div>
+            <input id="depthZSlider" type="range" min="0" max="100" step="1" value="10" />
+          </div>
+          <div class="btn-stack">
+            <button id="saveSetupBtn" class="success">Save &amp; Start Monitoring</button>
+            <button id="restartSetupBtn">Reselect ROI</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- EVENTS TAB -->
+      <div id="tab-events" class="tab-body">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span class="card-title">Recorded Alarms</span>
+          <button id="refreshEventsBtn" style="padding:4px 9px;font-size:12px">Refresh</button>
+        </div>
+        <div id="eventsList" class="events-list">
+          <div class="muted-note">No events loaded yet.</div>
+        </div>
+        <div id="eventPreview" class="card" style="display:none">
+          <div class="card-title" id="previewTitle">Event Preview</div>
+          <div class="preview-grid">
+            <img id="previewColor" alt="Event color snapshot" />
+            <img id="previewDepth" alt="Event depth snapshot" />
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    const el = (id) => document.getElementById(id);
+
+    let appState = null;
+    let lastMode = null;
+    let depthVisible = false;
+    let scenariosLoaded = false;
+    let activeSlider = null;
+    let marginTimer = null;
+    let settingsTimer = null;
+
+    // ROI selection state in image pixel coordinates
+    let roiDragging = false;
+    let roiStart = null;
+    let roiCurrent = null;
+    let pendingRoi = null; // {x, y, w, h} in source frame pixels
+
+    async function apiGet(path) {
+      const res = await fetch(path, { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function apiPost(path, body = {}) {
+      const res = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function showError(msg) {
+      const banner = el("errorBanner");
+      if (msg) {
+        banner.textContent = msg;
+        banner.classList.add("show");
+      } else {
+        banner.textContent = "";
+        banner.classList.remove("show");
+      }
+    }
+
+    function setActiveTab(name) {
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.tab === name);
+      });
+      document.querySelectorAll(".tab-body").forEach((body) => {
+        body.classList.toggle("active", body.id === `tab-${name}`);
+      });
+      if (name === "events") loadEvents();
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
+    });
+
+    function syncSourceInputs() {
+      const kind = el("sourceSelect").value;
+      el("scenarioSelect").style.display = kind === "synthetic" ? "" : "none";
+      el("recordingInput").style.display = kind === "recording" ? "" : "none";
+    }
+    el("sourceSelect").addEventListener("change", syncSourceInputs);
+
+    // Canvas sync to rendered <img> box
+    const colorImg = el("colorImg");
+    const roiCanvas = el("roiCanvas");
+    const ctx = roiCanvas.getContext("2d");
+
+    function syncCanvasSize() {
+      const rect = colorImg.getBoundingClientRect();
+      const wrapRect = colorImg.parentElement.getBoundingClientRect();
+      const w = Math.max(1, Math.round(rect.width));
+      const h = Math.max(1, Math.round(rect.height));
+      roiCanvas.style.width = `${w}px`;
+      roiCanvas.style.height = `${h}px`;
+      roiCanvas.style.left = `${Math.round(rect.left - wrapRect.left)}px`;
+      roiCanvas.style.top = `${Math.round(rect.top - wrapRect.top)}px`;
+      if (roiCanvas.width !== w || roiCanvas.height !== h) {
+        roiCanvas.width = w;
+        roiCanvas.height = h;
+      }
+      drawRoiOverlay();
+    }
+
+    const resizeObs = new ResizeObserver(syncCanvasSize);
+    resizeObs.observe(colorImg);
+    window.addEventListener("resize", syncCanvasSize);
+    colorImg.addEventListener("load", syncCanvasSize);
+
+    function frameWH() {
+      if (appState && Array.isArray(appState.frame_wh) && appState.frame_wh.length === 2) {
+        return appState.frame_wh;
+      }
+      return [640, 480];
+    }
+
+    function clientToFrame(ev) {
+      const rect = roiCanvas.getBoundingClientRect();
+      const [fw, fh] = frameWH();
+      const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+      const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+      return { x: Math.round(nx * fw), y: Math.round(ny * fh) };
+    }
+
+    function drawRoiOverlay() {
+      ctx.clearRect(0, 0, roiCanvas.width, roiCanvas.height);
+      if (!appState || appState.mode !== "SETUP_ROI") return;
+      const [fw, fh] = frameWH();
+      let box = null;
+      if (roiDragging && roiStart && roiCurrent) {
+        const x0 = Math.min(roiStart.x, roiCurrent.x);
+        const y0 = Math.min(roiStart.y, roiCurrent.y);
+        box = {
+          x: x0,
+          y: y0,
+          w: Math.abs(roiCurrent.x - roiStart.x),
+          h: Math.abs(roiCurrent.y - roiStart.y),
+        };
+      } else if (pendingRoi) {
+        box = pendingRoi;
+      }
+      if (!box || box.w < 2 || box.h < 2) return;
+
+      const sx = roiCanvas.width / fw;
+      const sy = roiCanvas.height / fh;
+      const rx = box.x * sx;
+      const ry = box.y * sy;
+      const rw = box.w * sx;
+      const rh = box.h * sy;
+
+      ctx.fillStyle = "rgba(234, 179, 8, 0.14)";
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeStyle = "#eab308";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.setLineDash([]);
+
+      const label = `ROI: ${box.w}x${box.h} px`;
+      ctx.font = "600 12px sans-serif";
+      const tw = ctx.measureText(label).width;
+      ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
+      ctx.fillRect(rx, Math.max(0, ry - 20), tw + 10, 18);
+      ctx.fillStyle = "#fde047";
+      ctx.fillText(label, rx + 5, Math.max(13, ry - 7));
+    }
+
+    roiCanvas.addEventListener("pointerdown", (ev) => {
+      if (!appState || appState.mode !== "SETUP_ROI") return;
+      roiCanvas.setPointerCapture(ev.pointerId);
+      roiDragging = true;
+      roiStart = clientToFrame(ev);
+      roiCurrent = roiStart;
+      drawRoiOverlay();
+    });
+
+    roiCanvas.addEventListener("pointermove", (ev) => {
+      if (!roiDragging) return;
+      roiCurrent = clientToFrame(ev);
+      drawRoiOverlay();
+    });
+
+    roiCanvas.addEventListener("pointerup", () => {
+      if (!roiDragging) return;
+      roiDragging = false;
+      if (roiStart && roiCurrent) {
+        const x0 = Math.min(roiStart.x, roiCurrent.x);
+        const y0 = Math.min(roiStart.y, roiCurrent.y);
+        const w = Math.abs(roiCurrent.x - roiStart.x);
+        const h = Math.abs(roiCurrent.y - roiStart.y);
+        if (w >= 8 && h >= 8) {
+          pendingRoi = { x: x0, y: y0, w, h };
+          el("roiTxt").textContent = `${w} × ${h} px`;
+          el("confirmRoiBtn").disabled = false;
+        }
+      }
+      drawRoiOverlay();
+    });
+
+    // Header actions
+    el("startStopBtn").addEventListener("click", async () => {
+      try {
+        showError(null);
+        if (appState && appState.running) {
+          applyState(await apiPost("/api/source/stop"));
+        } else {
+          const source = el("sourceSelect").value;
+          const body = {
+            source,
+            scenario: el("scenarioSelect").value,
+            recording_path: el("recordingInput").value.trim(),
+            realtime: false,
+            loop: true,
+          };
+          applyState(await apiPost("/api/source/start", body));
+        }
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    el("depthToggleBtn").addEventListener("click", () => {
+      depthVisible = !depthVisible;
+      el("depthToggleBtn").textContent = `Depth View: ${depthVisible ? "On" : "Off"}`;
+      el("depthCard").style.display = depthVisible ? "" : "none";
+      el("streamsGrid").classList.toggle("split", depthVisible);
+      el("depthImg").src = depthVisible ? `/stream/depth?t=${Date.now()}` : "";
+      setTimeout(syncCanvasSize, 50);
+    });
+
+    // Monitor actions
+    el("modeStaticBtn").addEventListener("click", async () => {
+      try {
+        showError(null);
+        applyState(await apiPost("/api/monitor/mode", { dynamic: false }));
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    el("modeDynamicBtn").addEventListener("click", async () => {
+      try {
+        showError(null);
+        applyState(await apiPost("/api/monitor/mode", { dynamic: true }));
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    el("reselectBtn").addEventListener("click", async () => {
+      try {
+        showError(null);
+        pendingRoi = null;
+        el("roiTxt").textContent = "None";
+        el("confirmRoiBtn").disabled = true;
+        applyState(await apiPost("/api/setup/start"));
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    el("relearnBgBtn").addEventListener("click", async () => {
+      try {
+        showError(null);
+        applyState(await apiPost("/api/monitor/relearn_bg"));
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    el("beepBtn").addEventListener("click", async () => {
+      if (!appState) return;
+      try {
+        applyState(await apiPost("/api/monitor/settings", { beep: !appState.beep_enabled }));
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    // Live tuning sliders
+    function scheduleSettingsUpdate() {
+      el("floorVal").textContent = `${el("floorSlider").value} mm`;
+      el("areaVal").textContent = `${el("areaSlider").value} cm²`;
+      clearTimeout(settingsTimer);
+      settingsTimer = setTimeout(async () => {
+        try {
+          await apiPost("/api/monitor/settings", {
+            depth_floor_mm: Number(el("floorSlider").value),
+            min_area_cm2: Number(el("areaSlider").value),
+          });
+        } catch (err) {
+          showError(err.message);
+        }
+      }, 60);
+    }
+
+    ["floorSlider", "areaSlider"].forEach((id) => {
+      const s = el(id);
+      s.addEventListener("pointerdown", () => { activeSlider = id; });
+      s.addEventListener("pointerup", () => { activeSlider = null; });
+      s.addEventListener("blur", () => { activeSlider = null; });
+      s.addEventListener("input", scheduleSettingsUpdate);
+    });
+
+    // Setup actions
+    el("confirmRoiBtn").addEventListener("click", async () => {
+      if (!pendingRoi) return;
+      try {
+        showError(null);
+        applyState(await apiPost("/api/setup/roi", pendingRoi));
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    el("clearRoiBtn").addEventListener("click", () => {
+      pendingRoi = null;
+      el("roiTxt").textContent = "None";
+      el("confirmRoiBtn").disabled = true;
+      drawRoiOverlay();
+    });
+
+    el("restartSetupBtn").addEventListener("click", async () => {
+      try {
+        showError(null);
+        pendingRoi = null;
+        el("roiTxt").textContent = "None";
+        el("confirmRoiBtn").disabled = true;
+        applyState(await apiPost("/api/setup/start"));
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    el("saveSetupBtn").addEventListener("click", async () => {
+      try {
+        showError(null);
+        applyState(await apiPost("/api/setup/save"));
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+
+    // Setup margin sliders
+    function updateMarginLabels() {
+      el("objDepthVal").textContent = `${el("objDepthSlider").value} cm`;
+      el("uniMarginVal").textContent = `${el("uniMarginSlider").value} cm`;
+      el("sideXVal").textContent = `${el("sideXSlider").value} cm`;
+      el("topYVal").textContent = `${el("topYSlider").value} cm`;
+      el("botYVal").textContent = `${el("botYSlider").value} cm`;
+      el("depthZVal").textContent = `${el("depthZSlider").value} cm`;
+    }
+
+    function scheduleMarginUpdate() {
+      updateMarginLabels();
+      clearTimeout(marginTimer);
+      marginTimer = setTimeout(async () => {
+        try {
+          await apiPost("/api/setup/margins", {
+            obj_depth_cm: Number(el("objDepthSlider").value),
+            left_right_cm: Number(el("sideXSlider").value),
+            top_cm: Number(el("topYSlider").value),
+            bottom_cm: Number(el("botYSlider").value),
+            front_back_cm: Number(el("depthZSlider").value),
+          });
+        } catch (err) {
+          showError(err.message);
+        }
+      }, 45);
+    }
+
+    const marginSliderIds = [
+      "objDepthSlider",
+      "uniMarginSlider",
+      "sideXSlider",
+      "topYSlider",
+      "botYSlider",
+      "depthZSlider",
+    ];
+    marginSliderIds.forEach((id) => {
+      const s = el(id);
+      s.addEventListener("pointerdown", () => { activeSlider = id; });
+      s.addEventListener("pointerup", () => { activeSlider = null; });
+      s.addEventListener("blur", () => { activeSlider = null; });
+      s.addEventListener("input", () => {
+        if (id === "uniMarginSlider") {
+          const u = s.value;
+          el("sideXSlider").value = u;
+          el("topYSlider").value = u;
+          el("depthZSlider").value = u;
+        }
+        scheduleMarginUpdate();
+      });
+    });
+
+    // Events
+    async function loadEvents() {
+      try {
+        const data = await apiGet("/api/events");
+        const list = el("eventsList");
+        const events = data.events || [];
+        if (events.length === 0) {
+          list.innerHTML = `<div class="muted-note">No alarm events recorded yet.</div>`;
+          return;
+        }
+        list.innerHTML = "";
+        events.forEach((ev) => {
+          const item = document.createElement("div");
+          item.className = "event-item";
+          const reason = (ev.reason || "intrusion").toUpperCase().replaceAll("_", " ");
+          item.innerHTML = `
+            <div>
+              <strong>#${ev.id} — ${reason}</strong>
+              <div class="sub">${ev.area_cm2.toFixed(0)} cm² · ${ev.duration_s.toFixed(1)}s · t=${ev.start_s.toFixed(1)}s</div>
+            </div>
+            <span style="color:var(--muted);font-size:12px">View</span>
+          `;
+          item.addEventListener("click", () => {
+            document.querySelectorAll(".event-item").forEach((n) => n.classList.remove("selected"));
+            item.classList.add("selected");
+            el("eventPreview").style.display = "";
+            el("previewTitle").textContent = `Event #${ev.id} (${reason})`;
+            el("previewColor").src = ev.color_url || "";
+            el("previewDepth").src = ev.depth_url || "";
+          });
+          list.appendChild(item);
+        });
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+    el("refreshEventsBtn").addEventListener("click", loadEvents);
+
+    function fmtDims(dims) {
+      if (!Array.isArray(dims) || dims.length !== 3) return "—";
+      return `${dims[0].toFixed(0)} × ${dims[1].toFixed(0)} × ${dims[2].toFixed(0)} cm`;
+    }
+
+    function applyState(s) {
+      appState = s;
+
+      if (!scenariosLoaded && Array.isArray(s.available_scenarios) && s.available_scenarios.length > 0) {
+        const sel = el("scenarioSelect");
+        sel.innerHTML = "";
+        s.available_scenarios.forEach((name) => {
+          const opt = document.createElement("option");
+          opt.value = name;
+          opt.textContent = name;
+          sel.appendChild(opt);
+        });
+        sel.value = s.scenario || s.available_scenarios[0];
+        scenariosLoaded = true;
+      }
+
+      // Header pills & button
+      const pill = el("modePill");
+      pill.textContent = s.mode.replace("SETUP_", "SETUP · ");
+      pill.className = "pill";
+      if (s.mode === "MONITOR") {
+        pill.classList.add(s.monitor.state === "ALARM" ? "alarm" : "live");
+      } else if (s.mode.startsWith("SETUP_")) {
+        pill.classList.add("setup");
+      }
+
+      const startBtn = el("startStopBtn");
+      startBtn.textContent = s.running ? "Stop" : "Start";
+      startBtn.className = s.running ? "danger" : "primary";
+
+      el("fpsBadge").textContent = `${Number(s.fps || 0).toFixed(1)} FPS`;
+      el("sourceLabel").textContent = s.source_label || "No source";
+      el("artDims").textContent = fmtDims(s.artifact_size_cm);
+      el("safeDims").textContent = fmtDims(s.safety_size_cm);
+      el("statusMsg").textContent = s.status_msg || "";
+      if (s.error_msg) showError(s.error_msg);
+
+      // ROI canvas active state
+      roiCanvas.classList.toggle("active", s.mode === "SETUP_ROI");
+      el("colorTitle").textContent = s.mode === "SETUP_ROI" ? "RGB Feed — Drag to select artifact" : "RGB Feed";
+      drawRoiOverlay();
+
+      // Auto-switch tabs on mode transition
+      if (s.mode !== lastMode) {
+        if (s.mode.startsWith("SETUP_")) {
+          setActiveTab("setup");
+        } else if (s.mode === "MONITOR") {
+          setActiveTab("monitor");
+        }
+        lastMode = s.mode;
+      }
+
+      // Setup step visibility
+      const s1 = el("step1Badge"), s2 = el("step2Badge"), s3 = el("step3Badge");
+      s1.className = "step" + (s.mode === "SETUP_ROI" ? " active" : (s.mode === "SETUP_EXTRACT" || s.mode === "SETUP_MARGINS" ? " done" : ""));
+      s2.className = "step" + (s.mode === "SETUP_EXTRACT" ? " active" : (s.mode === "SETUP_MARGINS" ? " done" : ""));
+      s3.className = "step" + (s.mode === "SETUP_MARGINS" ? " active" : "");
+
+      el("setupStep1").style.display = s.mode === "SETUP_EXTRACT" || s.mode === "SETUP_MARGINS" ? "none" : "";
+      el("setupStep2").style.display = s.mode === "SETUP_EXTRACT" ? "" : "none";
+      el("setupStep3").style.display = s.mode === "SETUP_MARGINS" ? "" : "none";
+
+      const pct = Math.round((s.setup_progress || 0) * 100);
+      el("extractProgressBar").style.width = `${pct}%`;
+      el("extractPctTxt").textContent = `${pct}%`;
+
+      if (!activeSlider) {
+        el("objDepthSlider").value = Math.round(s.obj_depth_cm);
+        el("sideXSlider").value = Math.round(s.margins_cm.left_right);
+        el("topYSlider").value = Math.round(s.margins_cm.top);
+        el("botYSlider").value = Math.round(s.margins_cm.bottom);
+        el("depthZSlider").value = Math.round(s.margins_cm.front_back);
+        updateMarginLabels();
+
+        el("floorSlider").value = Math.round(s.depth_floor_mm);
+        el("areaSlider").value = Math.round(s.min_area_cm2);
+        el("floorVal").textContent = `${Math.round(s.depth_floor_mm)} mm`;
+        el("areaVal").textContent = `${Math.round(s.min_area_cm2)} cm²`;
+      }
+
+      // Monitor UI
+      const sc = el("stateCard");
+      const sv = el("stateValue");
+      const m = s.monitor;
+      sc.className = "state-card";
+      if (s.mode !== "MONITOR") {
+        sc.classList.add("idle");
+        sv.textContent = s.mode === "IDLE" ? "IDLE" : "SETUP";
+      } else if (!m.bg_ready) {
+        sc.classList.add("learning");
+        sv.textContent = `LEARNING BG ${Math.round(m.bg_progress * 100)}%`;
+      } else if (m.state === "ALARM") {
+        sc.classList.add("alarm");
+        const reason = (m.reason && m.reason !== "none") ? m.reason.toUpperCase().replaceAll("_", " ") : "INTRUSION";
+        sv.textContent = `ALARM: ${reason}`;
+      } else if (m.state === "SUSPECT") {
+        sc.classList.add("suspect");
+        sv.textContent = "SUSPECT";
+      } else {
+        sc.classList.add("idle");
+        sv.textContent = "PROTECTED · CLEAR";
+      }
+
+      el("modeStaticBtn").classList.toggle("active", !s.dynamic_mode);
+      el("modeDynamicBtn").classList.toggle("active", s.dynamic_mode);
+      el("modeDynamicBtn").disabled = !s.has_artifact_ref && !s.dynamic_mode;
+      el("reselectBtn").disabled = !s.running;
+      el("relearnBgBtn").disabled = s.mode !== "MONITOR" || s.dynamic_mode;
+      el("beepBtn").textContent = `Beep: ${s.beep_enabled ? "On" : "Off"}`;
+
+      const trackBox = el("trackInfo");
+      if (s.mode === "MONITOR" && m.track_status) {
+        trackBox.style.display = "";
+        el("trackStatusTxt").textContent = `${m.track_status} (${Math.round(m.track_confidence * 100)}%)`;
+        el("trackStatusTxt").style.color = m.track_status === "TRACKING" ? "var(--green)" : "var(--yellow)";
+        el("homeZoneTxt").textContent = m.in_home_zone ? "IN HOME ZONE" : "OUT OF ZONE";
+        el("homeZoneTxt").style.color = m.in_home_zone ? "var(--green)" : "var(--red)";
+      } else {
+        trackBox.style.display = "none";
+      }
+    }
+
+    async function pollState() {
+      try {
+        applyState(await apiGet("/api/state"));
+      } catch (_err) {
+        // Transient network error while server shuts down
+      }
+    }
+
+    syncSourceInputs();
+    pollState();
+    setInterval(pollState, 250);
+  </script>
+</body>
+</html>

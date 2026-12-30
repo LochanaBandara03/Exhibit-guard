@@ -77,7 +77,13 @@ def _parse_roi(value: str) -> tuple[int, int, int, int]:
     return x, y, w, h
 
 
-def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Config, res: GuardResult) -> np.ndarray:
+def _draw_guard_rgb(
+    frame_color: np.ndarray,
+    depth_m: np.ndarray,
+    cfg: config.Config,
+    res: GuardResult,
+    show_hint: bool = True,
+) -> np.ndarray:
     vis = frame_color.copy()
     box = res.active_safety_box if res.active_safety_box is not None else effective_safety_box(cfg)
     box_color = GREEN_BGR
@@ -137,8 +143,14 @@ def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Co
         cv2.putText(vis, trk_txt, (12, 62), cv2.FONT_HERSHEY_SIMPLEX, 0.58, trk_color, 2)
     elif res.view_blocked:
         cv2.putText(vis, "VIEW BLOCKED", (12, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 140, 255), 2)
-    hint = "Q: quit" if res.track_status is not None else "B: re-learn BG | Q: quit"
-    cv2.putText(vis, hint, (12, vis.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (220, 220, 220), 1)
+    if show_hint:
+        hint = "Q: quit" if res.track_status is not None else "B: re-learn BG | Q: quit"
+        cv2.putText(vis, hint, (12, vis.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (220, 220, 220), 1)
+    return vis
+
+
+def _draw_guard_hud(frame_color: np.ndarray, depth_m: np.ndarray, cfg: config.Config, res: GuardResult) -> np.ndarray:
+    vis = _draw_guard_rgb(frame_color, depth_m, cfg, res, show_hint=True)
     return np.hstack([vis, _colorize_depth(depth_m)])
 
 
@@ -529,12 +541,9 @@ def run_setup(
 
 
 def main(argv: list[str] | None = None) -> int:
-    if argv is None and len(sys.argv) <= 1:
-        argv = ["--mode", "guard", "--source", "synthetic", "--scenario", "empty", "--no-display", "--max-frames", "5"]
-
     parser = argparse.ArgumentParser(description="Exhibit Guard: 3-D depth-camera exhibit alarm")
-    parser.add_argument("--mode", choices=["auto", "guard", "setup"], default="auto")
-    parser.add_argument("--source", default="synthetic", help="'realsense', 'synthetic', or a recording folder")
+    parser.add_argument("--mode", choices=["ui", "auto", "guard", "setup"], default="ui")
+    parser.add_argument("--source", default=None, help="'realsense', 'synthetic', or a recording folder")
     parser.add_argument("--scenario", choices=sorted(synthetic.SCENARIOS), default="empty")
     parser.add_argument("--config", type=Path, default=config.DEFAULT_PATH)
     parser.add_argument("--background", type=Path, default=None, help="path to background.npz (defaults next to config)")
@@ -559,7 +568,42 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="enable dynamic RGB-D artifact tracking and moving 3-D safety box",
     )
+    parser.add_argument("--host", default="127.0.0.1", help="host interface for the local Web UI server")
+    parser.add_argument("--port", type=int, default=8765, help="port for the local Web UI server")
+    parser.add_argument("--no-browser", action="store_true", help="do not auto-open the browser in Web UI mode")
     args = parser.parse_args(argv)
+
+    if args.margin_cm < 0:
+        print("ERROR: --margin-cm must be non-negative", file=sys.stderr)
+        return 2
+    if args.object_depth_cm is not None and args.object_depth_cm <= 0:
+        print("ERROR: --object-depth-cm must be positive", file=sys.stderr)
+        return 2
+
+    bg_path = args.background if args.background is not None else args.config.with_name("background.npz")
+
+    if args.mode == "ui":
+        from exhibit_guard import web_ui
+
+        print(f"Exhibit Guard {__version__} | OpenCV {cv2.__version__}, NumPy {np.__version__}")
+        return web_ui.run_web_ui(
+            cfg_path=args.config,
+            bg_path=bg_path,
+            events_dir=args.events_dir,
+            host=args.host,
+            port=args.port,
+            no_browser=args.no_browser,
+            learn_frames=args.learn_frames,
+            default_margin_cm=args.margin_cm,
+            initial_dynamic=args.dynamic,
+            initial_beep=not args.no_beep,
+            auto_source=args.source,
+            scenario=args.scenario,
+            realtime=args.realtime,
+        )
+
+    if args.source is None:
+        args.source = "synthetic"
 
     roi_px: tuple[int, int, int, int] | None = None
     if args.roi is not None:
@@ -569,13 +613,6 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR: {err}", file=sys.stderr)
             return 2
 
-    if args.margin_cm < 0:
-        print("ERROR: --margin-cm must be non-negative", file=sys.stderr)
-        return 2
-    if args.object_depth_cm is not None and args.object_depth_cm <= 0:
-        print("ERROR: --object-depth-cm must be positive", file=sys.stderr)
-        return 2
-
     m = args.margin_cm / 100.0
     default_margins = config.Margins(left_right_m=m, top_m=m, bottom_m=0.0, front_back_m=m)
 
@@ -584,7 +621,6 @@ def main(argv: list[str] | None = None) -> int:
     for warning in config.placeholder_warnings(cfg):
         print(f"WARNING: {warning}")
 
-    bg_path = args.background if args.background is not None else args.config.with_name("background.npz")
     try:
         source = _build_source(args)
     except CameraError as err:
