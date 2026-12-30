@@ -4,7 +4,7 @@ A depth-camera museum alarm. It raises an alarm when something enters a protecte
 
 CO4204 Computer Vision and Image Processing · Mini Project A3. Design details are in [plan.md](plan.md).
 
-**Status:** Core pipeline, RealSense D435 capture, Setup/Guard/Headless modes, Event Logger, 2-D MOG2 Baseline, Evaluator, and Parameter Sweep are implemented and tested (`86` unit tests passing). Remaining: CI/ruff/report templates (Task 5) and hardware calibration/testing (T-HW1..T-HW6).
+**Status:** Markerless artifact-first setup wizard, automatic startup routing, RealSense D435 capture, Guard/Headless modes, Event Logger, 2-D MOG2 Baseline, Evaluator, and Parameter Sweep are implemented and tested (`97` unit tests passing). Remaining: CI/ruff/report templates (Task 5) and hardware calibration/testing (T-HW1..T-HW6).
 
 ---
 
@@ -12,16 +12,17 @@ CO4204 Computer Vision and Image Processing · Mini Project A3. Design details a
 
 ![Exhibit Guard Pipeline Architecture](docs/pipeline.png)
 
-1. **Setup & Calibration (`--mode setup`)**
-   - Reads aligned 640×480 colour + depth frames and automatically pulls the RealSense D435 **factory intrinsics** (`K`).
-   - Detects a printed `DICT_4X4_50` ArUco marker on the plinth via `solvePnP` to recover the camera-to-world transform `T_world_cam` (world origin at the marker, Z pointing up).
-   - Projects the 3-D protected box wireframe onto the live colour feed so you can position, resize, and rotate it without editing code.
-   - Learns a per-pixel **median & standard deviation** depth background model over `N` static frames, then saves `config.yaml` and `background.npz`.
+1. **Auto-Routed Setup (`--mode auto`, first run or `--mode setup`)**
+   - On startup, checks whether a saved artifact (`config.yaml` with `artifact.configured: true` or non-placeholder `world.source`) and `background.npz` exist. If missing, routes automatically into the 3-stage interactive setup wizard.
+   - **Stage 1 — Select Artifact:** Reads aligned 640×480 colour + depth frames (automatically pulling RealSense D435 **factory intrinsics** `K`) and lets you click-and-drag a 2-D ROI box around the artifact on the live RGB feed.
+   - **Stage 2 — Foreground 3-D Extraction:** Stabilizes depth over `N` static frames (default `30`), fits and removes the supporting table plane via deterministic RANSAC (`world.source: auto_plane`, falling back to `camera` when free-hanging), isolates the foreground artifact cluster in 3-D, and previews its cyan mask and 3-D bounding box.
+   - **Stage 3 — Safety Margins & Save:** Trackbars (in cm: `Uniform`, `Side X`, `Depth Y`, `Top Z`) expand the artifact bounds into the green 3-D safety box (clamped clear of the tabletop). Saving writes `config.yaml` and `background.npz` and transitions directly into Guard monitoring in `--mode auto`.
 
-2. **Guard Runtime (`--mode guard`, ≥30 fps @ 640×480)**
+2. **Guard Runtime (`--mode auto` / `--mode guard`, ≥30 fps @ 640×480)**
+   - **Startup Verification:** Verifies depth inside the saved artifact region still matches `background.npz` and warns if the camera or artifact shifted.
    - **Depth Clean-up:** converts invalid/zero depth (`0`) to `NaN` and applies a hole-safe `3×3` median filter so depth holes never trigger false positives.
-   - **2-D Nearer Filter:** compares each pixel against `bg_median - max(k · bg_std, depth_floor_m)`. Static pixels are skipped immediately.
-   - **Selective 3-D Box Test:** deprojects *only* the nearer pixels to 3-D camera coordinates, transforms them via `T_world_cam`, and tests containment inside the 3-D box. People walking behind or beside the box fail containment and are ignored.
+   - **2-D Nearer Filter:** compares each pixel against `bg_median - max(k · bg_std, depth_floor_m)`. Static pixels (including the artifact itself inside its box) are skipped immediately.
+   - **Selective 3-D Box Test:** deprojects *only* the nearer pixels to 3-D camera coordinates, transforms them via `T_world_cam`, and tests containment inside the exact 3-D safety box. People walking behind or beside the box fail containment and are ignored.
    - **Blobs & Tracking:** applies morphological opening, connected components, and metric area filtering (cm², using $Z^2 / (f_x f_y)$), then assigns persistent track IDs.
    - **View-Blocked Check:** warns if ≥50% of the projected box ROI is occluded or missing depth.
    - **Alarm State Machine:** timestamp-driven `IDLE → SUSPECT → ALARM → COOLDOWN` (dwell timer suppresses single-frame noise; cooldown prevents duplicate logs).
@@ -45,41 +46,33 @@ uv sync --extra realsense
 
 ## RealSense D435 Hardware Setup
 
-Mount the D435 on a tripod **0.6–1.5 m** in front of the exhibit, looking down at roughly **30°–45°**.
+Mount the D435 on a tripod **0.6–1.5 m** in front of the exhibit, looking down at roughly **30°–45°**. Neither chessboard calibration nor a printed ArUco marker is required for the default markerless workflow.
 
-### 1. Print an ArUco Marker
+### 1. Run Exhibit Guard (`--mode auto`, default)
 ```bash
-uv run python tools/make_marker.py --id 0 --out marker_0.png
+uv run --extra realsense exhibit-guard --source realsense
 ```
-Print `marker_0.png`, place it flat on the plinth, and measure the **black square side length** with calipers (e.g. `0.10` m).
+- **First run (no saved artifact / `background.npz`):** Automatically launches the 3-stage Setup Wizard:
+  1. **Select Artifact:** Click and drag a 2-D box around the artifact on the live RGB feed (`Enter`/`Space` to confirm, `R` to redraw).
+  2. **Extract Foreground 3-D Artifact:** Hold the scene still while 30 depth frames stabilize (~1 s). Review the cyan foreground mask and 3-D bounding box (`Enter`/`Space` to continue, `R` to reselect).
+  3. **Set Safety Margins:** Adjust the `Uniform cm`, `Side X cm`, `Depth Y cm`, and `Top Z cm` trackbars (or `[` / `]` keys for ±1 cm) while previewing both the inner cyan artifact box and outer green safety box. Press **`S`** or **`Enter`** to save `config.yaml` and `background.npz` and transition directly into continuous Guard monitoring.
+- **Subsequent runs:** Automatically loads the saved artifact, verifies its depth presence, and enters continuous 3-D Guard monitoring.
+- Press **`b`** during monitoring to re-learn the background; **`q`** or **`Esc`** to quit. Add `--no-display` for headless operation or `--no-beep` to mute the alarm sound.
 
-### 2. Verify Camera & Measure Depth Noise
+To force re-registration at any time, run:
 ```bash
+uv run --extra realsense exhibit-guard --mode setup --source realsense --margin-cm 10
+```
+
+### 2. Optional Hardware Diagnostics & Verification
+```bash
+# Confirm USB connection, factory intrinsics, and measure static depth noise (std in mm)
 uv run --extra realsense python tools/check_realsense.py --measure-noise 60
-```
-Confirms USB connection, prints factory intrinsics, and measures static depth noise (`std` in mm) to suggest `detection.depth_floor_m` in `config.yaml`.
 
-*(Optional chessboard verification: `uv run python tools/calibrate_chessboard.py --help`)*
-
-### 3. Run Setup Mode
-```bash
-uv run --extra realsense exhibit-guard --mode setup --source realsense --marker-size 0.10
+# Optional legacy ArUco marker generation & chessboard verification
+uv run python tools/make_marker.py --id 0 --out marker_0.png
+uv run python tools/calibrate_chessboard.py --help
 ```
-1. Point at the marker on the plinth and press **`c`** to capture `T_world_cam` (factory intrinsics are synced automatically).
-2. Remove the marker from the plinth.
-3. Adjust the wireframe box if needed:
-   - **`i` / `k` / `j` / `l` / `u` / `o`** — move box centre (Y / X / Z)
-   - **`r` / `f`** — rotate yaw (±5°)
-   - **`1`–`6`** — shrink/grow box size (X, Y, Z)
-4. With nobody in view, press **`b`** to learn the background model.
-5. Press **`s`** to save `config.yaml` and `background.npz`, then **`q`** to quit.
-
-### 4. Run Guard Mode
-```bash
-uv run --extra realsense exhibit-guard --mode guard --source realsense
-```
-- Press **`b`** to re-learn the background at any time; **`q`** or **`Esc`** to quit.
-- Add `--no-display` for headless operation or `--no-beep` to mute the alarm sound.
 
 ---
 
@@ -122,7 +115,7 @@ uv run python tools/sweep.py --out-dir report
 
 ## Outputs
 
-- `config.yaml` — intrinsics, `T_world_cam`, protected box geometry, and detection thresholds.
+- `config.yaml` — intrinsics, `T_world_cam`, saved `artifact` bounds + `margins`, final 3-D safety `box`, and detection thresholds.
 - `background.npz` — learned per-pixel depth median & std (auto-loaded by Guard mode when present).
 - `events/events.csv` — `id, start_s, end_s, duration_s, area_cm2, nearest_x_m, nearest_y_m, nearest_z_m`.
 - `events/<id>_color.jpg` & `events/<id>_depth.png` — triggering colour frame (with box overlay) and 16-bit depth frame.

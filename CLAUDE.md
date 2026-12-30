@@ -4,7 +4,7 @@ Exhibit Guard: a depth-camera alarm for a protected 3-D box (CO4204 mini project
 
 ## Status
 
-Tasks 1, 2, 3 and 4 (software) are done: `config.py`, `geometry.py`, `calibration.py`, `sources.py`, `synthetic.py`, `detection.py`, `alarm.py`, `logger.py`, `baseline2d.py`, `app.py`, `tools/record.py`, `tools/evaluate.py`, `tools/sweep.py`, `tools/check_realsense.py`, and `tools/make_marker.py`. Remaining: Task 4 clean-install test (T4.6), Task 5 (CI, ruff, report templates), and hardware tasks T-HW1..T-HW6.
+Tasks 1, 2, 3 and 4 (software) are done: `config.py`, `geometry.py`, `calibration.py`, `artifact.py`, `sources.py`, `synthetic.py`, `detection.py`, `alarm.py`, `logger.py`, `baseline2d.py`, `app.py` (with markerless RGB-ROI setup wizard and `--mode auto` startup routing), `tools/record.py`, `tools/evaluate.py`, `tools/sweep.py`, `tools/check_realsense.py`, and `tools/make_marker.py`. Remaining: Task 4 clean-install test (T4.6), Task 5 (CI, ruff, report templates), and hardware tasks T-HW1..T-HW6.
 
 ## Commands
 
