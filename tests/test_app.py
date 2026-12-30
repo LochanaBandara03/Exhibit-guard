@@ -264,3 +264,93 @@ def test_run_guard_rejects_mismatched_background_shape(tmp_path, capsys):
     )
     assert alarms == 0
     assert "background shape" in capsys.readouterr().err
+
+
+class _SkewThenEndSource:
+    """Raises CameraError `failures` times, then ends."""
+
+    def __init__(self, intrinsics, failures):
+        self.intrinsics = intrinsics
+        self._failures = failures
+        self.reads = 0
+
+    def read(self):
+        from exhibit_guard.sources import CameraError, EndOfSource
+
+        self.reads += 1
+        if self.reads <= self._failures:
+            raise CameraError("RealSense RGB/depth sync skew exceeded 33.0 ms")
+        raise EndOfSource()
+
+    def close(self):
+        pass
+
+
+def test_setup_skips_transient_camera_errors(tmp_path, capsys):
+    cfg = config.load(config.DEFAULT_PATH)
+    src = _SkewThenEndSource(cfg.intrinsics, failures=2)
+    app.run_setup(src, cfg, tmp_path / "config.yaml", tmp_path / "background.npz", max_camera_failures=5)
+    assert src.reads == 3
+    assert "CAMERA WARNING (1/5)" in capsys.readouterr().err
+
+
+def test_setup_raises_after_persistent_camera_errors(tmp_path):
+    import pytest
+
+    from exhibit_guard.sources import CameraError
+
+    cfg = config.load(config.DEFAULT_PATH)
+    src = _SkewThenEndSource(cfg.intrinsics, failures=100)
+    with pytest.raises(CameraError):
+        app.run_setup(src, cfg, tmp_path / "config.yaml", tmp_path / "background.npz", max_camera_failures=3)
+    assert src.reads == 3
+
+
+def _top_down_cfg():
+    """Camera 1 m above the plinth looking straight down; world Z up, origin under the camera."""
+    from dataclasses import replace
+
+    cfg = config.load(config.DEFAULT_PATH)
+    T = ((1.0, 0.0, 0.0, 0.0), (0.0, -1.0, 0.0, 0.0), (0.0, 0.0, -1.0, 1.0), (0.0, 0.0, 0.0, 1.0))
+    return replace(cfg, world=config.World(T_world_cam=T, source="marker"))
+
+
+def test_fit_exhibit_box_drops_plinth_and_sits_on_plinth():
+    cfg = _top_down_cfg()
+    h, w = cfg.intrinsics.height, cfg.intrinsics.width
+    cx, cy, fx = int(cfg.intrinsics.cx), int(cfg.intrinsics.cy), cfg.intrinsics.fx
+    depth = np.full((h, w), 1.0)  # plinth surface (world Z = 0)
+    half_px = int(round(0.05 * fx / 0.8))  # 10 x 10 cm exhibit top face, 20 cm tall
+    depth[cy - half_px : cy + half_px, cx - half_px : cx + half_px] = 0.8
+    mask = np.zeros((h, w), dtype=bool)
+    mask[cy - 60 : cy + 60, cx - 60 : cx + 60] = True  # sloppy selection includes plinth around it
+
+    profile, box = app.fit_exhibit_box(np.zeros((h, w, 3), np.uint8), depth, mask, cfg, padding_m=0.03)
+
+    bottom = box.centre[2] - box.size[2] / 2.0
+    top = box.centre[2] + box.size[2] / 2.0
+    assert abs(bottom) < 1e-9  # starts on the plinth, not below it
+    assert abs(top - 0.23) < 0.005  # 20 cm exhibit + 3 cm padding
+    assert abs(box.size[0] - 0.16) < 0.01 and abs(box.size[1] - 0.16) < 0.01  # plinth pixels ignored
+    assert abs(box.centre[0]) < 0.01 and abs(box.centre[1]) < 0.01
+    assert profile.box_size == box.size
+
+
+def test_ui_compose_layout_and_click_mapping():
+    from exhibit_guard import ui
+
+    left = np.zeros((480, 640, 3), np.uint8)
+    screen = ui.compose(
+        left,
+        left,
+        title="t",
+        headline="h",
+        detail="d",
+        checklist=[("Marker", True), ("Saved", False)],
+        progress=0.5,
+        keys=[[("Q", "quit")], [("B", "background")]],
+    )
+    assert screen.shape == (ui.HEADER_H + 480 + ui.FOOTER_H, 1280, 3)
+    assert ui.to_view_coords(10, ui.HEADER_H + 5, 640, 480) == (10, 5)
+    assert ui.to_view_coords(700, ui.HEADER_H + 5, 640, 480) is None  # depth view
+    assert ui.to_view_coords(10, 5, 640, 480) is None  # header

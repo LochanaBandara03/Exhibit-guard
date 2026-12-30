@@ -74,12 +74,21 @@ uv run python tools/make_marker.py --id 0 --out marker_0.png
 # Verify USB connection, factory intrinsics, and measure static depth noise
 uv run --extra realsense python tools/check_realsense.py --measure-noise 60
 
-# Interactive Setup mode (c: capture marker, i/k/j/l/u/o: move, r/f: yaw, 1-6: size, b: learn BG, s: save, q: quit)
+# Guided Setup mode (replace 0.10 with your printed marker's measured side length in metres)
 uv run --extra realsense exhibit-guard --mode setup --source realsense --marker-size 0.10
 
-# Live Guard mode (add --allow-placeholder only before calibrating config.yaml)
-uv run --extra realsense exhibit-guard --mode guard --source realsense
+# Live Guard mode (add --exhibit-profile to also alarm if the exhibit is removed)
+uv run --extra realsense exhibit-guard --mode guard --source realsense --exhibit-profile exhibit_profile.npz
 ```
+
+**Setup mode walks you through four steps.** The top bar always shows the current step and what to do next, with a checklist on the right. The bottom bar shows only the keys that work at that moment.
+
+1. **Marker:** lay the ArUco marker flat on the plinth, with its edges parallel to the plinth edges, and press `C`. This sets the world frame: origin at the marker, Z up.
+2. **Exhibit:** press `E` to freeze a snapshot, then click the exhibit, or drag a rectangle around it. The depth inside the selection is turned into 3-D points, and points within 1 cm of the plinth surface are dropped. A box is fitted around the rest. It is padded on the sides and top (`+`/`-` changes the padding) and stands on the plinth. Press `Enter` to accept. You can fine-tune it with `J/L` (X), `I/K` (Y), `U/O` (Z), `R/F` (rotate) and `1`–`6` (resize).
+3. **Background:** remove the marker, step out of view and press `B`. The exhibit stays in place.
+4. **Save:** press `S`. This writes `config.yaml`, `background.npz` and `exhibit_profile.npz`.
+
+The guard mode window uses the same layout. The top bar colour gives the state: green for monitoring, yellow for suspect, red for alarm, orange for degraded or view blocked, and purple for fault. The protected box is drawn in the same colour.
 
 Optional flags for Guard mode:
 - `--allow-placeholder` — permit `MONITORING` with placeholder intrinsics/world (dev/synthetic runs only).

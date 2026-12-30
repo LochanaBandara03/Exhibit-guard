@@ -9,7 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from exhibit_guard import __version__, calibration, config, enrollment, geometry, synthetic
+from exhibit_guard import __version__, calibration, config, enrollment, geometry, synthetic, ui
 from exhibit_guard.alarm import AlarmController, AlarmState, AudibleOutput, VisualAlertOutput
 from exhibit_guard.detection import BackgroundModel, Guard, GuardResult, clean_depth, monitored_box
 from exhibit_guard.logger import DEFAULT_EVENTS_DIR, EventLogger
@@ -50,16 +50,17 @@ def _draw_guard_hud(
     *,
     allow_bg_reset: bool = False,
     awaiting_bg_reset_confirm: bool = False,
+    alarms: int = 0,
 ) -> np.ndarray:
     vis = frame_color.copy()
     box = monitored_box(cfg)
-    box_color = (0, 255, 0)
+    box_color = ui.GREEN
     if res.state == AlarmState.SUSPECT:
-        box_color = (0, 255, 255)
+        box_color = ui.YELLOW
     elif res.state == AlarmState.ALARM:
-        box_color = (0, 0, 255)
+        box_color = ui.RED
     elif res.state == AlarmState.FAULT:
-        box_color = (255, 0, 255)
+        box_color = ui.MAGENTA
     geometry.draw_box_wireframe(vis, box, cfg.world.matrix(), cfg.intrinsics.matrix(), color=box_color, thickness=2)
 
     for track in res.tracks:
@@ -75,34 +76,51 @@ def _draw_guard_hud(
             1,
         )
 
+    progress = None
+    alert = False
     if res.system_state == SystemState.FAULT or res.state == AlarmState.FAULT:
-        status = "SYSTEM: FAULT"
-        status_color = (255, 0, 255)
+        headline, accent = "SYSTEM FAULT", ui.MAGENTA
+        detail = "Camera or system error. Check the camera connection; the alarm stays raised until it recovers."
     elif not res.bg_ready or res.system_state == SystemState.STARTING:
-        status = f"STARTING: LEARNING BG {int(res.bg_progress * 100)}%"
-        status_color = (255, 200, 0)
+        headline, accent = f"STARTING - learning the empty scene {int(res.bg_progress * 100)}%", ui.CYAN
+        detail = "Keep everyone out of view until monitoring starts."
+        progress = res.bg_progress
     elif res.system_state == SystemState.ALARM or res.state == AlarmState.ALARM:
-        status = "ALARM: EXHIBIT MISSING!" if res.exhibit_missing else "ALARM!"
-        status_color = (0, 0, 255)
-        cv2.rectangle(vis, (0, 0), (vis.shape[1] - 1, 45), (0, 0, 200), -1)
+        headline = "ALARM!  EXHIBIT MISSING" if res.exhibit_missing else "ALARM!  INTRUSION IN THE PROTECTED BOX"
+        accent, alert = ui.RED, True
+        detail = "Event saved to events/ (colour, depth and pre-alarm frames)."
+    elif res.view_blocked:
+        headline, accent = "DEGRADED - VIEW BLOCKED", ui.ORANGE
+        detail = "Something between the camera and the box hides it. The system cannot see intrusions."
     elif res.system_state in (SystemState.DEGRADED, SystemState.RECOVERY_CHECK):
-        status = f"SYSTEM: {res.system_state.value}"
-        status_color = (0, 140, 255)
+        headline, accent = f"{res.system_state.value.replace('_', ' ')}", ui.ORANGE
+        detail = "Waiting for a run of healthy frames before monitoring resumes."
+    elif res.state == AlarmState.SUSPECT:
+        headline, accent = "SUSPECT - something is entering the box", ui.YELLOW
+        detail = "Alarm fires if it stays for the dwell time."
     else:
-        status = f"STATE: {res.state.value}"
-        status_color = box_color
+        headline, accent = "MONITORING - all clear", ui.GREEN
+        detail = "Only the green box is protected. People behind or beside it are ignored."
 
-    cv2.putText(vis, status, (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255) if res.state == AlarmState.ALARM else status_color, 2)
-    if res.view_blocked:
-        cv2.putText(vis, "DEGRADED: VIEW BLOCKED", (12, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 140, 255), 2)
     if awaiting_bg_reset_confirm:
-        footer = "MAINTENANCE: press Y to confirm BG reset, any other key to cancel"
+        keys = [[("Y", "confirm background reset"), ("any key", "cancel")]]
     elif allow_bg_reset:
-        footer = "B+Y: re-learn BG (maintenance) | Q: quit"
+        keys = [[("B", "then Y: re-learn background (maintenance)"), ("Q / Esc", "quit")]]
     else:
-        footer = "Q: quit"
-    cv2.putText(vis, footer, (12, vis.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (220, 220, 220), 1)
-    return np.hstack([vis, _colorize_depth(depth_m)])
+        keys = [[("Q / Esc", "quit")]]
+    keys.append([("box colour", "green = clear, yellow = suspect, red = alarm, purple = fault")])
+
+    return ui.compose(
+        ui.label_panel(vis, "COLOUR + PROTECTED BOX"),
+        ui.label_panel(_colorize_depth(depth_m), "DEPTH (red = near, blue = far)"),
+        title=f"EXHIBIT GUARD  |  GUARD MODE  |  alarms this session: {alarms}",
+        headline=headline,
+        detail=detail,
+        accent=accent,
+        alert=alert,
+        progress=progress,
+        keys=keys,
+    )
 
 
 def run_guard(
@@ -215,9 +233,15 @@ def run_guard(
                     alarm_controller.trigger()
                     fault_alarm_active = True
                 if display:
-                    h, w = cfg.intrinsics.height, cfg.intrinsics.width
-                    banner = np.zeros((h, w, 3), dtype=np.uint8)
-                    cv2.putText(banner, f"SYSTEM FAULT: {err}", (12, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 255), 2)
+                    blank = np.zeros((cfg.intrinsics.height, cfg.intrinsics.width, 3), dtype=np.uint8)
+                    banner = ui.compose(
+                        blank,
+                        blank,
+                        title=f"EXHIBIT GUARD  |  GUARD MODE  |  alarms this session: {alarms}",
+                        headline=f"SYSTEM FAULT - camera error ({camera_failures}/{max_camera_retries})",
+                        detail=f"Retrying automatically. Check the USB cable. {err}"[:150],
+                        accent=ui.MAGENTA,
+                    )
                     cv2.imshow(WINDOW_NAME, banner)
                     cv2.waitKey(1)
                 if camera_failures >= max_camera_retries:
@@ -266,6 +290,7 @@ def run_guard(
                     res,
                     allow_bg_reset=allow_bg_reset,
                     awaiting_bg_reset_confirm=awaiting_bg_reset_confirm,
+                    alarms=alarms,
                 )
                 cv2.imshow(WINDOW_NAME, panel)
                 key = cv2.waitKey(1) & 0xFF
@@ -302,6 +327,70 @@ def run_guard(
     return alarms
 
 
+PLINTH_CLEARANCE_M = 0.01  # points less than 1 cm above the marker plane count as plinth, not exhibit
+
+
+def fit_exhibit_box(
+    color: np.ndarray,
+    depth_m: np.ndarray,
+    mask: np.ndarray,
+    cfg: config.Config,
+    padding_m: float,
+) -> tuple[enrollment.ExhibitProfile, config.Box]:
+    """Fit the protected box around a selected exhibit, standing on the plinth.
+
+    Plinth pixels caught in the selection are dropped (world Z below PLINTH_CLEARANCE_M), the box
+    is padded sideways and on top, and its bottom face sits on the plinth (world Z = 0, the marker
+    plane) rather than below it. Raises ValueError if too few exhibit points remain.
+    """
+    K = cfg.intrinsics.matrix()
+    T = cfg.world.matrix()
+    ys, xs = np.nonzero(mask & np.isfinite(depth_m) & (depth_m > 0.0))
+    keep = np.zeros_like(mask, dtype=bool)
+    if ys.size:
+        pts = geometry.apply_transform(T, geometry.deproject_points(np.column_stack((xs, ys)), depth_m[ys, xs], K))
+        above = pts[:, 2] > PLINTH_CLEARANCE_M
+        keep[ys[above], xs[above]] = True
+    profile = enrollment.build_exhibit_profile(color, depth_m, keep, K, T, padding_m=padding_m)
+    (x0, y0, _), (x1, y1, z1) = profile.bbox_world_min, profile.bbox_world_max
+    top = z1 + padding_m
+    centre = ((x0 + x1) / 2.0, (y0 + y1) / 2.0, top / 2.0)
+    size = (
+        float(np.clip(x1 - x0 + 2 * padding_m, config.MIN_BOX_SIZE_M, config.MAX_BOX_SIZE_M)),
+        float(np.clip(y1 - y0 + 2 * padding_m, config.MIN_BOX_SIZE_M, config.MAX_BOX_SIZE_M)),
+        float(np.clip(top, config.MIN_BOX_SIZE_M, config.MAX_BOX_SIZE_M)),
+    )
+    profile = replace(profile, box_centre=centre, box_size=size)
+    return profile, config.Box(centre=centre, size=size, yaw=0.0)
+
+
+def _setup_step(marker_done: bool, box_done: bool, bg_done: bool, learning: bool, saved: bool) -> tuple[str, str]:
+    """Headline and hint for the next thing the operator has to do."""
+    if not marker_done:
+        return (
+            "Step 1 of 4:  Lay the ArUco marker flat on the plinth, then press C",
+            "The marker sets the world frame. Lay its edges parallel to the plinth edges so the box lines up.",
+        )
+    if not box_done:
+        return (
+            "Step 2 of 4:  Press E, then click the exhibit",
+            "A 3-D box is fitted around it from depth. You can also move or resize the box by hand (keys below).",
+        )
+    if learning:
+        return "Step 3 of 4:  Learning the empty scene...", "Stay out of view. The exhibit must stay in place."
+    if not bg_done:
+        return (
+            "Step 3 of 4:  Remove the marker, step out of view, then press B",
+            "The background is learned with the exhibit in place and nobody in view.",
+        )
+    if not saved:
+        return "Step 4 of 4:  Press S to save", "Saves config.yaml, background.npz and exhibit_profile.npz."
+    return (
+        "Setup complete.  Press Q, then start guard mode",
+        "uv run --extra realsense exhibit-guard --mode guard --source realsense --exhibit-profile exhibit_profile.npz",
+    )
+
+
 def run_setup(
     source,
     cfg: config.Config,
@@ -310,114 +399,289 @@ def run_setup(
     marker_size_m: float = 0.10,
     marker_id: int | None = None,
     learn_frames: int = 30,
+    max_camera_failures: int = 30,
+    padding_m: float = enrollment.DEFAULT_BOX_PADDING_M,
 ) -> config.Config:
-    """Interactive Setup mode: capture marker pose, adjust box, learn background, save config."""
+    """Guided Setup mode: marker -> mark exhibit -> learn background -> save.
+
+    The window shows the current step at the top and the keys that work at the bottom.
+    """
     cfg = _sync_intrinsics(cfg, source)
+    profile_path = cfg_path.with_name("exhibit_profile.npz")
     bg_model = BackgroundModel(target_frames=learn_frames)
     learning_bg = False
-    status_msg = "C: marker | B: learn BG | S: save | Q: quit"
+    camera_failures = 0
+
+    marker_done = cfg.world.source == "marker"
+    box_done = False
+    saved = False
+    notice, notice_until, notice_colour = "", 0.0, ui.YELLOW
+
+    # Exhibit selection (E): a frozen snapshot the operator clicks on.
+    selecting = False
+    pending_snapshot = False
+    snap_color: np.ndarray | None = None
+    snap_depth: np.ndarray | None = None
+    sel_mask: np.ndarray | None = None
+    sel_profile: enrollment.ExhibitProfile | None = None
+    sel_box: config.Box | None = None
+    profile: enrollment.ExhibitProfile | None = None
+    mouse: dict = {"down": False, "start": None, "curr": None, "done": None}
+    view_w, view_h = cfg.intrinsics.width, cfg.intrinsics.height
+
+    def _say(msg: str, colour=ui.YELLOW, seconds: float = 4.0) -> None:
+        nonlocal notice, notice_until, notice_colour
+        notice, notice_until, notice_colour = msg, time.monotonic() + seconds, colour
+
+    def _on_mouse(event, x, y, flags, param):
+        if not selecting:
+            return
+        pt = ui.to_view_coords(x, y, view_w, view_h)
+        if event == cv2.EVENT_LBUTTONDOWN and pt is not None:
+            mouse.update(down=True, start=pt, curr=pt)
+        elif event == cv2.EVENT_MOUSEMOVE and mouse["down"] and pt is not None:
+            mouse["curr"] = pt
+        elif event == cv2.EVENT_LBUTTONUP and mouse["down"]:
+            mouse["down"] = False
+            mouse["done"] = (mouse["start"], pt if pt is not None else mouse["curr"])
+
+    def _refit() -> None:
+        nonlocal sel_profile, sel_box
+        sel_profile, sel_box = None, None
+        if sel_mask is None or not np.any(sel_mask):
+            _say("Nothing selected there. Click directly on the exhibit, or drag a rectangle around it.", ui.ORANGE)
+            return
+        try:
+            sel_profile, sel_box = fit_exhibit_box(snap_color, snap_depth, sel_mask, cfg, padding_m)
+        except ValueError as err:
+            _say(f"Could not fit a box: {err}. Try dragging a rectangle around the exhibit.", ui.ORANGE)
+            return
+        sx, sy, sz = (round(v * 100) for v in sel_box.size)
+        _say(f"Box {sx} x {sy} x {sz} cm fitted. Press Enter to accept.", ui.GREEN)
+
+    window_open = False
 
     try:
         while True:
-            try:
-                frame = source.read()
-            except EndOfSource:
-                break
+            if selecting:
+                color, depth = snap_color, snap_depth
+            else:
+                try:
+                    frame = source.read()
+                except EndOfSource:
+                    break
+                except CameraError as err:
+                    # Setup runs no detection, so a transient bad frameset (e.g. a one-off
+                    # RGB/depth sync skew while the window opens) is skipped, not fatal.
+                    camera_failures += 1
+                    print(f"CAMERA WARNING ({camera_failures}/{max_camera_failures}): {err}", file=sys.stderr)
+                    if camera_failures >= max_camera_failures:
+                        raise
+                    continue
+                camera_failures = 0
+                color, depth = frame.color, frame.depth_m
+                if pending_snapshot:
+                    pending_snapshot, selecting = False, True
+                    snap_color, snap_depth = color.copy(), depth.copy()
+                    color, depth = snap_color, snap_depth
+                    sel_mask, sel_profile, sel_box = None, None, None
+                    mouse.update(down=False, start=None, curr=None, done=None)
+                    _say("Snapshot taken. Click the exhibit.", ui.CYAN)
+                if learning_bg and not bg_model.is_ready:
+                    bg_model.add_frame(clean_depth(depth))
+                    if bg_model.is_ready:
+                        learning_bg = False
+                        saved = False
+                        _say("Background learned.", ui.GREEN)
 
-            if learning_bg and not bg_model.is_ready:
-                bg_model.add_frame(clean_depth(frame.depth_m))
-                if bg_model.is_ready:
-                    learning_bg = False
-                    status_msg = "Background learned. Press S to save."
+            if selecting and mouse["done"] is not None:
+                (x0, y0), (x1, y1) = mouse["done"]
+                mouse["done"] = None
+                if abs(x1 - x0) < 8 and abs(y1 - y0) < 8:
+                    sel_mask = enrollment.segment_by_point(depth, (x1, y1))
+                else:
+                    sel_mask = enrollment.segment_by_rect(depth, (min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)))
+                _refit()
 
-            vis = frame.color.copy()
-            box = geometry.Box(centre=cfg.box.centre, size=cfg.box.size, yaw=cfg.box.yaw)
-            geometry.draw_box_wireframe(vis, box, cfg.world.matrix(), cfg.intrinsics.matrix(), color=(0, 255, 0), thickness=2)
-            cv2.putText(vis, status_msg, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-            cv2.putText(
-                vis,
-                f"centre={tuple(round(v, 2) for v in cfg.box.centre)} size={tuple(round(v, 2) for v in cfg.box.size)} yaw={np.degrees(cfg.box.yaw):.0f}deg",
-                (12, vis.shape[0] - 32),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.5,
-                (255, 255, 255),
-                1,
-            )
-            cv2.putText(
-                vis,
-                "Move: I/K(Y) J/L(X) U/O(Z) | Yaw: R/F | Size: 1-6",
-                (12, vis.shape[0] - 12),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.48,
-                (220, 220, 220),
-                1,
-            )
-            cv2.imshow(WINDOW_NAME, np.hstack([vis, _colorize_depth(frame.depth_m)]))
-            key = cv2.waitKey(1) & 0xFF
-            if key in (ord("q"), 27):
-                break
+            # --- draw -----------------------------------------------------------------
+            vis = color.copy()
+            K, T = cfg.intrinsics.matrix(), cfg.world.matrix()
+            if selecting:
+                if sel_mask is not None and np.any(sel_mask):
+                    tint = np.zeros_like(vis)
+                    tint[sel_mask] = (40, 180, 90)
+                    vis = cv2.addWeighted(vis, 0.7, tint, 0.3, 0.0)
+                if mouse["down"] and mouse["start"] and mouse["curr"]:
+                    cv2.rectangle(vis, mouse["start"], mouse["curr"], ui.YELLOW, 2)
+                if sel_box is not None:
+                    geometry.draw_box_wireframe(vis, geometry.Box(sel_box.centre, sel_box.size, 0.0), T, K, color=ui.CYAN, thickness=2)
+            elif marker_done:
+                box = geometry.Box(centre=cfg.box.centre, size=cfg.box.size, yaw=cfg.box.yaw)
+                geometry.draw_box_wireframe(vis, box, T, K, color=ui.GREEN if box_done else ui.GREY, thickness=2)
+
+            if selecting:
+                headline = "Step 2 of 4:  Click the exhibit, or drag a rectangle around it"
+                hint = "Green tint = what was selected, blue box = fitted protected volume (sits on the plinth)."
+                keys = [
+                    [("click / drag", "select exhibit"), ("+ / -", f"padding ({padding_m * 100:.0f} cm)"), ("Enter", "accept box")],
+                    [("E", "new snapshot"), ("Esc", "cancel"), ("Q", "quit")],
+                ]
+                left_label = "SNAPSHOT - click the exhibit"
+            else:
+                headline, hint = _setup_step(marker_done, box_done, bg_model.is_ready, learning_bg, saved)
+                keys = [
+                    [("C", "capture marker"), ("E", "mark exhibit"), ("B", "learn background"), ("S", "save"), ("Q / Esc", "quit")],
+                ]
+                if marker_done:
+                    keys.append(
+                        [
+                            ("J/L", "move X"),
+                            ("I/K", "move Y"),
+                            ("U/O", "up/down"),
+                            ("R/F", "rotate"),
+                            ("1/2 3/4 5/6", "resize X Y Z"),
+                        ]
+                    )
+                left_label = "COLOUR + PROTECTED BOX"
+            if notice and time.monotonic() < notice_until:
+                hint, accent = notice, notice_colour
+            else:
+                accent = ui.GREEN if saved else ui.CYAN
 
             cx, cy, cz = cfg.box.centre
             sx, sy, sz = cfg.box.size
-            yaw = cfg.box.yaw
-            step = 0.02
+            title = (
+                f"EXHIBIT GUARD  |  SETUP  |  box {sx * 100:.0f} x {sy * 100:.0f} x {sz * 100:.0f} cm"
+                f"  yaw {np.degrees(cfg.box.yaw):.0f} deg"
+            )
+            screen = ui.compose(
+                ui.label_panel(vis, left_label),
+                ui.label_panel(_colorize_depth(depth), "DEPTH (red = near, blue = far)"),
+                title=title,
+                headline=headline,
+                detail=hint,
+                accent=accent,
+                checklist=[
+                    ("Marker", marker_done),
+                    ("Exhibit box", box_done),
+                    ("Background", bg_model.is_ready),
+                    ("Saved", saved),
+                ],
+                progress=bg_model.progress if learning_bg else None,
+                keys=keys,
+            )
+            if not window_open:
+                cv2.namedWindow(WINDOW_NAME)
+                cv2.setMouseCallback(WINDOW_NAME, _on_mouse)
+                window_open = True
+            cv2.imshow(WINDOW_NAME, screen)
+            key = cv2.waitKey(1) & 0xFF
+            if key == 255:
+                continue
 
+            # --- keys while selecting the exhibit -------------------------------------
+            if selecting:
+                if key == ord("q"):
+                    break
+                if key == 27:
+                    selecting = False
+                    _say("Exhibit selection cancelled.")
+                elif key == ord("e"):
+                    selecting, pending_snapshot = False, True
+                elif key in (ord("+"), ord("=")):
+                    padding_m = min(0.30, padding_m + 0.01)
+                    _refit()
+                elif key in (ord("-"), ord("_")):
+                    padding_m = max(0.0, padding_m - 0.01)
+                    _refit()
+                elif key in (13, 10):
+                    if sel_box is None:
+                        _say("Select the exhibit first (click on it).", ui.ORANGE)
+                    else:
+                        cfg = replace(cfg, box=sel_box)
+                        profile = sel_profile
+                        box_done, saved, selecting = True, False, False
+                        _say("Exhibit box set. Fine-tune with the keys, or go on to step 3.", ui.GREEN)
+                continue
+
+            # --- keys in the live view -----------------------------------------------
+            if key in (ord("q"), 27):
+                break
+            step = 0.02
+            yaw = cfg.box.yaw
+            moved = None
             if key == ord("c"):
-                T = calibration.marker_pose(
-                    frame.color,
-                    cfg.intrinsics.matrix(),
-                    marker_size_m,
-                    marker_id=marker_id,
-                    dist=cfg.intrinsics.dist,
-                )
-                if T is None:
-                    status_msg = "Marker not found; check lighting and marker size"
+                T_new = calibration.marker_pose(color, cfg.intrinsics.matrix(), marker_size_m, marker_id=marker_id, dist=cfg.intrinsics.dist)
+                if T_new is None:
+                    _say("Marker not found. Check it is flat, fully visible and well lit.", ui.ORANGE)
                 else:
-                    T_tuple = tuple(tuple(float(v) for v in row) for row in T)
-                    cfg = replace(cfg, world=config.World(T_world_cam=T_tuple, source="marker"))
-                    status_msg = "Marker pose captured! Adjust box, B for BG, S to save."
+                    cfg = replace(cfg, world=config.World(T_world_cam=tuple(tuple(float(v) for v in r) for r in T_new), source="marker"))
+                    if box_done:
+                        _say("Marker captured. The world frame changed: mark the exhibit again (E).", ui.ORANGE)
+                    else:
+                        _say("Marker captured. The world frame is set.", ui.GREEN)
+                    marker_done, box_done, profile, saved = True, False, None, False
+            elif key == ord("e"):
+                if not marker_done:
+                    _say("Capture the marker first (C): the box is placed in the marker's frame.", ui.ORANGE)
+                else:
+                    pending_snapshot = True
             elif key == ord("b"):
                 bg_model.reset()
                 learning_bg = True
-                status_msg = "Learning background..."
             elif key == ord("s"):
+                if not marker_done:
+                    _say("Capture the marker (C) before saving.", ui.ORANGE)
+                    continue
                 config.save(cfg, cfg_path)
+                written = [cfg_path.name]
                 if bg_model.is_ready:
                     bg_path.parent.mkdir(parents=True, exist_ok=True)
                     bg_model.save(bg_path)
-                    status_msg = f"Saved {cfg_path.name} and {bg_path.name}"
-                else:
-                    status_msg = f"Saved {cfg_path.name} (BG not learned yet)"
+                    written.append(bg_path.name)
+                if profile is not None:
+                    profile.save(profile_path)
+                    written.append(profile_path.name)
+                saved = box_done and bg_model.is_ready
+                print(f"Saved {', '.join(written)}")
+                _say(f"Saved {', '.join(written)}" + ("" if saved else "  (setup not finished yet)"), ui.GREEN)
             elif key == ord("i"):
-                cfg = replace(cfg, box=config.Box((cx, cy + step, cz), (sx, sy, sz), yaw))
+                moved = ((cx, cy + step, cz), (sx, sy, sz), yaw)
             elif key == ord("k"):
-                cfg = replace(cfg, box=config.Box((cx, cy - step, cz), (sx, sy, sz), yaw))
+                moved = ((cx, cy - step, cz), (sx, sy, sz), yaw)
             elif key == ord("j"):
-                cfg = replace(cfg, box=config.Box((cx - step, cy, cz), (sx, sy, sz), yaw))
+                moved = ((cx - step, cy, cz), (sx, sy, sz), yaw)
             elif key == ord("l"):
-                cfg = replace(cfg, box=config.Box((cx + step, cy, cz), (sx, sy, sz), yaw))
+                moved = ((cx + step, cy, cz), (sx, sy, sz), yaw)
             elif key == ord("u"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz + step), (sx, sy, sz), yaw))
+                moved = ((cx, cy, cz + step), (sx, sy, sz), yaw)
             elif key == ord("o"):
-                cfg = replace(cfg, box=config.Box((cx, cy, max(0.05, cz - step)), (sx, sy, sz), yaw))
+                moved = ((cx, cy, max(0.05, cz - step)), (sx, sy, sz), yaw)
             elif key == ord("r"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy, sz), yaw + np.radians(5.0)))
+                moved = ((cx, cy, cz), (sx, sy, sz), yaw + np.radians(5.0))
             elif key == ord("f"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy, sz), yaw - np.radians(5.0)))
+                moved = ((cx, cy, cz), (sx, sy, sz), yaw - np.radians(5.0))
             elif key == ord("1"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (max(0.05, sx - step), sy, sz), yaw))
+                moved = ((cx, cy, cz), (max(0.05, sx - step), sy, sz), yaw)
             elif key == ord("2"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx + step, sy, sz), yaw))
+                moved = ((cx, cy, cz), (sx + step, sy, sz), yaw)
             elif key == ord("3"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, max(0.05, sy - step), sz), yaw))
+                moved = ((cx, cy, cz), (sx, max(0.05, sy - step), sz), yaw)
             elif key == ord("4"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy + step, sz), yaw))
+                moved = ((cx, cy, cz), (sx, sy + step, sz), yaw)
             elif key == ord("5"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy, max(0.05, sz - step)), yaw))
+                moved = ((cx, cy, cz), (sx, sy, max(0.05, sz - step)), yaw)
             elif key == ord("6"):
-                cfg = replace(cfg, box=config.Box((cx, cy, cz), (sx, sy, sz + step), yaw))
+                moved = ((cx, cy, cz), (sx, sy, sz + step), yaw)
+            if moved is not None:
+                if not marker_done:
+                    _say("Capture the marker first (C).", ui.ORANGE)
+                else:
+                    cfg = replace(cfg, box=config.Box(*moved))
+                    box_done, saved = True, False
     finally:
-        cv2.destroyAllWindows()
+        if window_open:
+            cv2.destroyAllWindows()
     return cfg
 
 
