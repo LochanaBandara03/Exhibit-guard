@@ -3,8 +3,9 @@
 Uses the camera frame convention in geometry.py:
 - Units: metres.
 - Camera frame (T_world_cam = I): X right, Y down, Z forward (depth away from the camera).
-- Inside the user's 2-D RGB ROI, the visible foreground face is segmented in depth,
-  anchored at its measured front depth z_front, and grown backward into depth (+Z).
+- Inside the user's 2-D RGB ROI, depth + RGB GrabCut isolate the visible front projection.
+  The 3-D artifact front face is deprojected at z_front (zero pixel shift on RGB),
+  and the volume grows strictly backward into depth (+Z).
 """
 
 from dataclasses import dataclass, replace
@@ -61,6 +62,96 @@ def _find_depth_cutoff(depths: np.ndarray, z_ref: float, max_object_depth_m: flo
     return z_ref + max_object_depth_m
 
 
+def _refine_with_grabcut(
+    color_bgr: np.ndarray | None,
+    depth: np.ndarray,
+    roi_px: tuple[int, int, int, int],
+    z_ref: float,
+    z_cut: float,
+) -> np.ndarray | None:
+    """Refine the foreground ROI mask using RGB cv2.grabCut seeded by depth."""
+    if color_bgr is None or color_bgr.ndim != 3 or color_bgr.shape[:2] != depth.shape:
+        return None
+    h, w = depth.shape
+    x0, y0, rw, rh = roi_px
+    pad = max(8, int(0.10 * max(rw, rh)))
+    cx0, cx1 = max(0, x0 - pad), min(w, x0 + rw + pad)
+    cy0, cy1 = max(0, y0 - pad), min(h, y0 + rh + pad)
+
+    crop_bgr = np.ascontiguousarray(color_bgr[cy0:cy1, cx0:cx1], dtype=np.uint8)
+    if float(crop_bgr.std()) <= 5.0:
+        return None
+
+    gc_mask = np.full((cy1 - cy0, cx1 - cx0), cv2.GC_BGD, dtype=np.uint8)
+    rx0, ry0 = x0 - cx0, y0 - cy0
+    rx1, ry1 = rx0 + rw, ry0 + rh
+
+    roi_gc_view = gc_mask[ry0:ry1, rx0:rx1]
+    roi_gc_view[:] = cv2.GC_PR_FGD
+
+    # Thin probable-background rim along the 4 edges of the user's drawn ROI.
+    rim = max(2, min(4, min(rw, rh) // 12))
+    roi_gc_view[:rim, :] = cv2.GC_PR_BGD
+    roi_gc_view[-rim:, :] = cv2.GC_PR_BGD
+    roi_gc_view[:, :rim] = cv2.GC_PR_BGD
+    roi_gc_view[:, -rim:] = cv2.GC_PR_BGD
+
+    roi_depth = depth[y0 : y0 + rh, x0 : x0 + rw]
+    roi_valid = np.isfinite(roi_depth) & (roi_depth > 0.0)
+    roi_gc_view[roi_valid & (roi_depth > z_cut)] = cv2.GC_BGD
+    roi_gc_view[roi_valid & (roi_depth < z_ref - 0.15)] = cv2.GC_PR_BGD
+
+    bg_count = int(np.count_nonzero((gc_mask == cv2.GC_BGD) | (gc_mask == cv2.GC_PR_BGD)))
+    fg_count = int(np.count_nonzero((gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD)))
+    if bg_count < 10 or fg_count < 20:
+        return None
+
+    bgd_model = np.zeros((1, 65), np.float64)
+    fgd_model = np.zeros((1, 65), np.float64)
+    try:
+        cv2.grabCut(crop_bgr, gc_mask, None, bgd_model, fgd_model, 3, cv2.GC_INIT_WITH_MASK)
+    except cv2.error:
+        return None
+
+    roi_gc = (roi_gc_view == cv2.GC_FGD) | (roi_gc_view == cv2.GC_PR_FGD)
+    # Reject definite far-depth pixels while keeping dark-surface depth holes inside the object.
+    roi_gc[roi_valid & (roi_depth > z_cut)] = False
+    if int(np.count_nonzero(roi_gc & roi_valid)) < 20:
+        return None
+    return roi_gc.astype(np.uint8) * 255
+
+
+def _dominant_component_mask(roi_fg_u8: np.ndarray, rw: int, rh: int) -> np.ndarray | None:
+    """Apply small morphological opening and select the dominant centre-weighted connected component."""
+    mask_u8 = roi_fg_u8
+    if int(np.count_nonzero(mask_u8)) >= 40:
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        mask_u8 = cv2.morphologyEx(mask_u8, cv2.MORPH_OPEN, kernel)
+
+    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask_u8, connectivity=8)
+    if num_labels <= 1:
+        return None
+
+    rcx, rcy = rw / 2.0, rh / 2.0
+    norm_scale = float(max(rw, rh)) / 2.0
+    best_label = -1
+    best_score = -1.0
+    for label in range(1, num_labels):
+        area = int(stats[label, cv2.CC_STAT_AREA])
+        if area < 15:
+            continue
+        dx = (float(centroids[label, 0]) - rcx) / norm_scale
+        dy = (float(centroids[label, 1]) - rcy) / norm_scale
+        score = area / (1.0 + dx * dx + dy * dy)
+        if score > best_score:
+            best_score = score
+            best_label = label
+
+    if best_label < 0:
+        return None
+    return labels == best_label
+
+
 def extract_artifact_from_roi(
     depth_median_m: np.ndarray,
     roi_px: tuple[int, int, int, int],
@@ -71,7 +162,6 @@ def extract_artifact_from_roi(
     max_object_depth_m: float = 0.60,
 ) -> ArtifactExtraction:
     """Segment the visible front face inside a 2-D ROI and grow the 3-D artifact backward into depth."""
-    del color_bgr  # Reserved for optional appearance refinement.
     depth = np.asarray(depth_median_m, dtype=np.float64)
     x0, y0, rw, rh = _clamp_roi(roi_px, depth.shape)
     x1, y1 = x0 + rw, y0 + rh
@@ -98,48 +188,46 @@ def extract_artifact_from_roi(
     z_cut = _find_depth_cutoff(pts_cam[:, 2], z_ref, max_object_depth_m=max_object_depth_m)
     cand_mask = (pts_cam[:, 2] >= z_ref - 0.05) & (pts_cam[:, 2] <= z_cut)
 
-    roi_fg_u8 = np.zeros((rh, rw), dtype=np.uint8)
-    roi_fg_u8[ry[cand_mask], rx[cand_mask]] = 255
+    depth_fg_u8 = np.zeros((rh, rw), dtype=np.uint8)
+    depth_fg_u8[ry[cand_mask], rx[cand_mask]] = 255
 
-    if int(np.count_nonzero(roi_fg_u8)) >= 40:
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-        roi_fg_u8 = cv2.morphologyEx(roi_fg_u8, cv2.MORPH_OPEN, kernel)
+    gc_u8 = _refine_with_grabcut(color_bgr, depth, (x0, y0, rw, rh), z_ref, z_cut)
+    used_grabcut = gc_u8 is not None
+    comp_mask = _dominant_component_mask(gc_u8 if used_grabcut else depth_fg_u8, rw, rh)
 
-    num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(roi_fg_u8, connectivity=8)
-    if num_labels <= 1:
-        raise ArtifactExtractionError("no foreground component remained inside selected ROI")
+    if comp_mask is None and used_grabcut:
+        used_grabcut = False
+        comp_mask = _dominant_component_mask(depth_fg_u8, rw, rh)
 
-    rcx, rcy = rw / 2.0, rh / 2.0
-    norm_scale = float(max(rw, rh)) / 2.0
-    best_label = -1
-    best_score = -1.0
-    for label in range(1, num_labels):
-        area = int(stats[label, cv2.CC_STAT_AREA])
-        if area < 15:
-            continue
-        dx = (float(centroids[label, 0]) - rcx) / norm_scale
-        dy = (float(centroids[label, 1]) - rcy) / norm_scale
-        score = area / (1.0 + dx * dx + dy * dy)
-        if score > best_score:
-            best_score = score
-            best_label = label
-
-    if best_label < 0:
+    if comp_mask is None:
         raise ArtifactExtractionError("no foreground component met minimum pixel area inside ROI")
 
-    comp_mask = labels == best_label
     fg_mask = np.zeros(depth.shape, dtype=bool)
     fg_mask[y0:y1, x0:x1] = comp_mask
 
-    fy, fx = np.nonzero(fg_mask)
-    fg_pixels = np.column_stack((fx, fy))
-    fg_depths = depth[fy, fx]
-    fg_pts_cam = geometry.deproject_points(fg_pixels, fg_depths, K)
+    valid_fg_depths = depth[fg_mask & np.isfinite(depth) & (depth > 0.0)]
+    if valid_fg_depths.size < 15 and used_grabcut:
+        comp_mask = _dominant_component_mask(depth_fg_u8, rw, rh)
+        if comp_mask is not None:
+            fg_mask = np.zeros(depth.shape, dtype=bool)
+            fg_mask[y0:y1, x0:x1] = comp_mask
+            valid_fg_depths = depth[fg_mask & np.isfinite(depth) & (depth > 0.0)]
+    if valid_fg_depths.size < 15:
+        raise ArtifactExtractionError("foreground mask does not contain enough valid depth pixels")
 
-    x_lo, x_hi = (float(v) for v in np.percentile(fg_pts_cam[:, 0], [2.0, 98.0]))
-    y_lo, y_hi = (float(v) for v in np.percentile(fg_pts_cam[:, 1], [2.0, 98.0]))
-    z_front = float(np.percentile(fg_pts_cam[:, 2], 2.0))
-    z_vis_back = float(np.percentile(fg_pts_cam[:, 2], 98.0))
+    # Anchor the 3-D front face to the exact 2-D projection bounds deprojected at z_front (zero shift).
+    fy, fx = np.nonzero(fg_mask)
+    u_min, u_max = float(fx.min()), float(fx.max())
+    v_min, v_max = float(fy.min()), float(fy.max())
+    z_front = float(np.percentile(valid_fg_depths, 10.0))
+    z_vis_back = float(np.percentile(valid_fg_depths, 95.0))
+
+    fx_k, fy_k = float(K[0, 0]), float(K[1, 1])
+    cx_k, cy_k = float(K[0, 2]), float(K[1, 2])
+    x_lo = (u_min - cx_k) * z_front / fx_k
+    x_hi = (u_max - cx_k) * z_front / fx_k
+    y_lo = (v_min - cy_k) * z_front / fy_k
+    y_hi = (v_max - cy_k) * z_front / fy_k
 
     min_size_m = 0.03
     if x_hi - x_lo < min_size_m:
@@ -177,8 +265,8 @@ def extract_artifact_from_roi(
         fg_mask=fg_mask,
         front_depth_m=z_front,
         visible_depth_m=visible_depth_m,
-        median_depth_m=float(np.median(fg_depths)),
-        point_count=int(fg_depths.size),
+        median_depth_m=float(np.median(valid_fg_depths)),
+        point_count=int(valid_fg_depths.size),
     )
 
 
@@ -196,7 +284,7 @@ def compute_safety_box(
     margins: config.Margins | None = None,
     min_z_m: float = 0.05,
 ) -> config.Box:
-    """Expand an artifact 3-D camera-frame box by user margins, clamping the near face to min_z_m."""
+    """Expand an artifact 3-D camera-frame box by user margins (camera -Y is up, +Y is down)."""
     m = margins if margins is not None else artifact.margins
     centre = np.asarray(artifact.centre, dtype=float)
     half = np.asarray(artifact.size, dtype=float) / 2.0
@@ -204,11 +292,11 @@ def compute_safety_box(
     hi = centre + half
 
     box_lo = np.array(
-        [lo[0] - m.left_right_m, lo[1] - m.top_bottom_m, max(float(min_z_m), lo[2] - m.front_back_m)],
+        [lo[0] - m.left_right_m, lo[1] - m.top_m, max(float(min_z_m), lo[2] - m.front_back_m)],
         dtype=float,
     )
     box_hi = np.array(
-        [hi[0] + m.left_right_m, hi[1] + m.top_bottom_m, hi[2] + m.front_back_m],
+        [hi[0] + m.left_right_m, hi[1] + m.bottom_m, hi[2] + m.front_back_m],
         dtype=float,
     )
     if box_hi[2] < box_lo[2] + 0.02:

@@ -58,7 +58,8 @@ class Detection:
 @dataclass(frozen=True)
 class Margins:
     left_right_m: float = 0.10
-    top_bottom_m: float = 0.10
+    top_m: float = 0.10
+    bottom_m: float = 0.0
     front_back_m: float = 0.10
 
 
@@ -127,9 +128,16 @@ def _from_dict(data):
         margins = Margins()
         if "margins" in art and art["margins"] is not None:
             mar = _section(art, "margins")
+            if "top_m" not in mar and "top_bottom_m" in mar:
+                tb = _field(mar, "top_bottom_m", "artifact.margins", float)
+                top_m, bottom_m = tb, tb
+            else:
+                top_m = _field(mar, "top_m", "artifact.margins", float)
+                bottom_m = _field(mar, "bottom_m", "artifact.margins", float)
             margins = Margins(
                 left_right_m=_field(mar, "left_right_m", "artifact.margins", float),
-                top_bottom_m=_field(mar, "top_bottom_m", "artifact.margins", float),
+                top_m=top_m,
+                bottom_m=bottom_m,
                 front_back_m=_field(mar, "front_back_m", "artifact.margins", float),
             )
         roi_raw = _field(art, "roi_px", "artifact", list)
@@ -202,7 +210,7 @@ def validate(cfg):
     if any(s <= 0 for s in a.size):
         raise ConfigError("'artifact.size' must be positive in every axis")
     m = a.margins
-    margin_vals = (m.left_right_m, m.top_bottom_m, m.front_back_m)
+    margin_vals = (m.left_right_m, m.top_m, m.bottom_m, m.front_back_m)
     if not np.all(np.isfinite(margin_vals)) or any(v < 0 for v in margin_vals):
         raise ConfigError("'artifact.margins' values must be finite and non-negative")
     if a.configured and (a.roi_px[0] < 0 or a.roi_px[1] < 0 or a.roi_px[2] <= 0 or a.roi_px[3] <= 0):

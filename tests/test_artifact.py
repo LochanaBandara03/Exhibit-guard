@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from exhibit_guard import artifact, config
+from exhibit_guard import artifact, config, geometry
 from exhibit_guard.detection import BackgroundModel, Guard, clean_depth
 from exhibit_guard.sources import Frame
 
@@ -60,16 +60,66 @@ def test_compute_safety_box_expands_camera_axes_and_clamps_near_z():
         centre=(0.0, 0.0, 0.20),
         size=(0.20, 0.24, 0.24),
         roi_px=(100, 100, 120, 120),
-        margins=config.Margins(left_right_m=0.10, top_bottom_m=0.08, front_back_m=0.12),
+        margins=config.Margins(left_right_m=0.10, top_m=0.08, bottom_m=0.0, front_back_m=0.12),
     )
     box = artifact.compute_safety_box(art, min_z_m=0.05)
     # X: -0.10-0.10 to 0.10+0.10 => 0.40 m
-    # Y: -0.12-0.08 to 0.12+0.08 => 0.40 m
+    # Y: -0.12-0.08 (up) to 0.12+0.0 (bottom flush) => 0.32 m
     # Z: max(0.05, 0.08-0.12)=0.05 to 0.32+0.12=0.44 => 0.39 m
     assert box.size[0] == pytest.approx(0.40)
-    assert box.size[1] == pytest.approx(0.40)
+    assert box.size[1] == pytest.approx(0.32)
+    assert box.centre[1] == pytest.approx((-0.20 + 0.12) / 2.0)
     assert box.size[2] == pytest.approx(0.39)
     assert box.centre[2] == pytest.approx((0.05 + 0.44) / 2.0)
+
+
+def test_front_face_reprojects_to_exact_2d_projection_with_zero_shift():
+    K = np.array([[600.0, 0.0, 320.0], [0.0, 600.0, 240.0], [0.0, 0.0, 1.0]])
+    depth = np.full((480, 640), 2.4, dtype=np.float64)
+    # Sloping/mixed depths (1.00 m to 1.18 m) inside rows 165:315, cols 260:380.
+    vv, uu = np.indices((150, 120), dtype=np.float64)
+    depth[165:315, 260:380] = 1.00 + 0.18 * (0.5 * (uu / 119.0) + 0.5 * (vv / 149.0))
+    roi_px = (220, 140, 200, 200)
+
+    res = artifact.extract_artifact_from_roi(depth, roi_px, K)
+    box = geometry.Box(centre=res.artifact.centre, size=res.artifact.size, yaw=0.0)
+    corners = box.corners()
+    z_front = res.artifact.centre[2] - res.artifact.size[2] / 2.0
+    front_corners = corners[np.isclose(corners[:, 2], z_front)]
+    assert len(front_corners) == 4
+    proj = geometry.project_points(front_corners, res.world.matrix(), K)
+    assert proj[:, 0].min() == pytest.approx(260.0, abs=1.0)
+    assert proj[:, 0].max() == pytest.approx(379.0, abs=1.0)
+    assert proj[:, 1].min() == pytest.approx(165.0, abs=1.0)
+    assert proj[:, 1].max() == pytest.approx(314.0, abs=1.0)
+
+
+def test_rgb_grabcut_separates_dark_object_from_same_depth_desk_and_preserves_holes():
+    K = np.array([[600.0, 0.0, 320.0], [0.0, 600.0, 240.0], [0.0, 0.0, 1.0]])
+    bgr = np.full((480, 640, 3), (220, 220, 220), dtype=np.uint8)
+    depth = np.full((480, 640), 2.4, dtype=np.float64)
+    # Desk across lower half at the exact same depth (Z=0.70 m) as the dark box.
+    depth[280:, :] = 0.70
+    # Dark box at rows 180:300, cols 270:370, also at Z=0.70 m, with a 20x20 depth hole on top-left corner.
+    bgr[180:300, 270:370] = (25, 25, 30)
+    depth[180:300, 270:370] = 0.70
+    depth[180:200, 270:290] = 0.0
+
+    roi_px = (230, 150, 180, 190)
+    res = artifact.extract_artifact_from_roi(depth, roi_px, K, color_bgr=bgr)
+
+    assert not res.fg_mask[320, 320], "desk pixels below the box should be excluded"
+    assert res.fg_mask[240, 320], "dark box interior should be preserved"
+    assert res.fg_mask[188, 278], "dark-surface depth hole corner should be preserved"
+
+    box = geometry.Box(centre=res.artifact.centre, size=res.artifact.size, yaw=0.0)
+    corners = box.corners()
+    z_front = res.artifact.centre[2] - res.artifact.size[2] / 2.0
+    proj = geometry.project_points(corners[np.isclose(corners[:, 2], z_front)], res.world.matrix(), K)
+    assert proj[:, 0].min() == pytest.approx(270.0, abs=4.0)
+    assert proj[:, 0].max() == pytest.approx(369.0, abs=4.0)
+    assert proj[:, 1].min() == pytest.approx(180.0, abs=4.0)
+    assert proj[:, 1].max() == pytest.approx(299.0, abs=4.0)
 
 
 def test_verify_artifact_present_detects_missing_or_moved_artifact():
@@ -93,7 +143,7 @@ def test_verify_artifact_present_detects_missing_or_moved_artifact():
 
 def test_camera_frame_safety_box_catches_intrusion_and_ignores_passerby():
     intr, base, bg, roi_px = _tripod_bg_and_roi()
-    margins = config.Margins(left_right_m=0.10, top_bottom_m=0.10, front_back_m=0.10)
+    margins = config.Margins(left_right_m=0.10, top_m=0.10, bottom_m=0.0, front_back_m=0.10)
     res = artifact.extract_artifact_from_roi(bg.median, roi_px, intr.matrix(), margins=margins)
     assert res.world.source == "camera"
 

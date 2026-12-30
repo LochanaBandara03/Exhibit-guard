@@ -59,7 +59,7 @@ def test_artifact_and_margins_round_trip(tmp_path):
         centre=(0.02, -0.01, 1.11),
         size=(0.18, 0.16, 0.22),
         roi_px=(200, 150, 120, 140),
-        margins=config.Margins(left_right_m=0.08, top_bottom_m=0.12, front_back_m=0.15),
+        margins=config.Margins(left_right_m=0.08, top_m=0.12, bottom_m=0.02, front_back_m=0.15),
     )
     cfg = config.Config(
         intrinsics=base.intrinsics,
@@ -107,6 +107,24 @@ def test_invalid_artifact_and_margins_rejected(tmp_path):
     p3.write_text(yaml.safe_dump(bad_roi), encoding="utf-8")
     with pytest.raises(config.ConfigError, match="artifact.roi_px"):
         config.load(p3)
+
+
+def test_legacy_top_bottom_margin_yaml_loads_cleanly(tmp_path):
+    data = yaml.safe_load(config.DEFAULT_PATH.read_text(encoding="utf-8"))
+    data["artifact"]["margins"] = {
+        "left_right_m": 0.07,
+        "top_bottom_m": 0.09,
+        "front_back_m": 0.11,
+    }
+    path = tmp_path / "legacy_margins.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    loaded = config.load(path)
+    assert loaded.artifact.margins == config.Margins(
+        left_right_m=0.07,
+        top_m=0.09,
+        bottom_m=0.09,
+        front_back_m=0.11,
+    )
 
 
 def test_has_saved_artifact_checks_config_and_background(tmp_path):
